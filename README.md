@@ -34,11 +34,15 @@
 
 菜单式部署脚本，Debian / Ubuntu，root 运行：
 
-```bash
-# 国内线路（CNB）
-bash <(curl -fsSL https://cnb.cool/yll682/scribe/-/git/raw/master/deploy.cn.sh)
+国内线路（CNB）：
 
-# 国际线路（GitHub）
+```bash
+bash <(curl -fsSL https://cnb.cool/yll682/scribe/-/git/raw/master/deploy.cn.sh)
+```
+
+国际线路（GitHub）：
+
+```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/yll682/scribe/master/deploy.sh)
 ```
 
