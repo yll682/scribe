@@ -15,6 +15,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 
 GEMINI_BASE = os.environ.get("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com").rstrip("/")
 
@@ -458,6 +459,8 @@ def endpoint_for(style, base, model):
     try:
         if style == "openai":
             return _openai_audio_url(base)
+        if style == "openai-audio":
+            return _openai_audio_upload_url(base)
         if style == "anthropic":
             return _anthropic_url(base)
         if style in ("gemini", "gemini-inline"):
@@ -521,6 +524,93 @@ def openai_audio_transcribe(base_url, api_key, model, prompt, audio_b64, audio_f
         return text.strip(), meta
 
     return retry(attempt, attempts=5, base=3.0, label="转写(OpenAI 兼容)", log=log)
+
+
+def _openai_audio_upload_url(base_url):
+    """把 base 归一化成 OpenAI 兼容的音频转写上传地址 .../audio/transcriptions。"""
+    url = (base_url or "").rstrip("/")
+    if not url:
+        raise ProviderError("OpenAI 兼容音频上传需要填 Base URL")
+    if url.endswith("/audio/transcriptions"):
+        return url
+    if url.endswith("/chat/completions"):
+        return url[: -len("/chat/completions")] + "/audio/transcriptions"
+    if url.endswith("/v1"):
+        return url + "/audio/transcriptions"
+    return url + "/v1/audio/transcriptions"
+
+
+def _multipart_field(boundary, name, value):
+    return (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+        f"{value}\r\n"
+    ).encode("utf-8")
+
+
+def _multipart_file(boundary, name, filename, content_type, data):
+    head = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="{name}"; filename="{filename}"\r\n'
+        f"Content-Type: {content_type}\r\n\r\n"
+    ).encode("utf-8")
+    return head + data + b"\r\n"
+
+
+def openai_audio_upload(base_url, api_key, model, prompt, file_path,
+                        timeout=1800, log=None):
+    """把音频文件以 multipart/form-data 上传到 OpenAI 兼容的 /audio/transcriptions。
+
+    和 openai_audio_transcribe 的区别：音频不再 base64 内联进 chat/completions，
+    而是作为文件字段上传（有些网关会把 input_audio 块丢掉）。返回 (text, meta)。
+    """
+    url = _openai_audio_upload_url(base_url)
+    filename = os.path.basename(str(file_path)) or "audio.mp3"
+    with open(file_path, "rb") as f:
+        audio_bytes = f.read()
+
+    def attempt():
+        boundary = "----scribe" + uuid.uuid4().hex
+        body = b"".join([
+            _multipart_file(boundary, "file", filename, "audio/mpeg", audio_bytes),
+            _multipart_field(boundary, "model", model),
+            _multipart_field(boundary, "prompt", prompt),
+            _multipart_field(boundary, "response_format", "json"),
+            f"--{boundary}--\r\n".encode("utf-8"),
+        ])
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Content-Length": str(len(body)),
+        }
+        resp = _open("POST", url, headers, body, timeout)
+        try:
+            with resp:
+                raw = resp.read()
+        except (OSError, ValueError) as e:
+            raise ProviderError(f"连接被中止: {e}", retryable=True) from None
+        finally:
+            _untrack(resp)
+
+        text = ""
+        data = None
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except Exception:  # noqa: BLE001
+            data = None
+        if isinstance(data, dict):
+            text = data.get("text") or ""
+        elif isinstance(data, str):
+            text = data
+        else:
+            # 不是 JSON：当纯文本收下（少数网关直接回文字稿）
+            text = raw.decode("utf-8", "replace")
+        if not str(text).strip():
+            raise ProviderError(f"音频上传接口返回空文本: {raw[:500]!r}", retryable=True)
+        meta = {"model": model, "usage": (data or {}).get("usage") if isinstance(data, dict) else None}
+        return str(text).strip(), meta
+
+    return retry(attempt, attempts=5, base=3.0, label="转写(OpenAI 音频上传)", log=log)
 
 
 def anthropic_audio_transcribe(base_url, api_key, model, prompt, audio_b64, media_type="audio/mpeg",

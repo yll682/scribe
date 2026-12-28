@@ -814,6 +814,7 @@ function renderSettings() {
    ['gemini', 'Gemini 原生（Files API）'],
    ['gemini-inline', 'Gemini 内联（inline_data）'],
    ['openai', 'OpenAI 兼容（input_audio）'],
+   ['openai-audio', 'OpenAI 音频接口（multipart 上传文件）'],
    ['anthropic', 'Anthropic 兼容（audio block）']].forEach(([v, label]) => {
     const o = el('option', '', label); o.value = v;
     if ((g.api_style || 'auto') === v) o.selected = true;
@@ -822,7 +823,8 @@ function renderSettings() {
   let gStyle = g.api_style || 'auto';
   styleSel.onchange = () => { gStyle = styleSel.value; };
   b1.appendChild(field('接口方式', styleSel,
-    '自动：官方地址走 Files API；第三方地址（Zenmux / OpenRouter / Kouri Ai 等）按地址猜一种格式，失败时自动换其他格式（O/A/G）重试。'));
+    '自动：官方地址走 Files API；第三方地址（Zenmux / OpenRouter / Kouri Ai 等）按地址猜一种格式，失败时自动换其他格式（O/A/G）重试。'
+    + '自动模式下 Kouri Ai 会先试「OpenAI 音频接口（multipart 上传文件）」这种上传文件的方式。'));
 
   const gInline = input('number', g.max_inline_mb);
   b1.appendChild(field('内联音频上限（MB）', gInline, '第三方平台把音频 base64 塞进请求体，单段超过这个大小会报错，默认 15。'));

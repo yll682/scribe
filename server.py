@@ -318,10 +318,23 @@ def last_log_ts(jid):
 
 # ---------------------------------------------------------------- 租约
 
+# 领取后等 worker 第一次活动的宽限期（秒）。v1.4+ 的 worker 拿到任务会立刻发一次心跳，
+# 所以先给一个短租约：万一 /next 的响应没送到 worker（反代丢响应 / worker 超时），
+# 任务最多 30 秒就能被重新领取，而不是白等一整个 lease_seconds。
+ACK_SECONDS = 30.0
+
 
 def _lease_seconds(cfg=None):
     cfg = cfg or load_config()
     return float(cfg.get("lease_seconds") or 300)
+
+
+def _worker_version_float(wver):
+    """把 X-Worker-Version 解析成 float；缺失或解析失败按旧版（0.0）处理。"""
+    try:
+        return float(str(wver).strip())
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _is_stale_holder(row, worker_id=None, attempt=None):
@@ -1105,18 +1118,30 @@ class Handler(BaseHTTPRequestHandler):
             wver = self.headers.get("X-Worker-Version") or ""
             reclaimed = row["status"] == "transcribing"
             prev_wid = row["worker_id"] or ""
+            prev_heartbeat = row["heartbeat"] or 0
+            # v1.4+ 的 worker 拿到任务会立刻确认一次（/heartbeat 或 /log），所以先给短租约；
+            # 旧版 worker 不推日志、心跳间隔是 lease/3，给短租约会把它误回收。
+            if _worker_version_float(wver) >= 1.4:
+                lease_until = now + min(lease, ACK_SECONDS)
+            else:
+                lease_until = now + lease
             db().execute(
                 "UPDATE jobs SET status='transcribing', updated_at=?, lease_until=?, "
                 "worker_id=?, attempts=COALESCE(attempts,0)+1, heartbeat=?, worker_version=? "
                 "WHERE id=?",
-                (now, now + lease, wid, now, wver, row["id"]),
+                (now, lease_until, wid, 0, wver, row["id"]),
             )
             db().commit()
             row = get_job(row["id"])
         if reclaimed:
-            add_logs(row["id"], [{"ts": now, "msg":
-                f"上一次领取（{prev_wid or '未知'}）的租约已过期，任务被重新领取"
-                "（worker 掉线，或心跳请求没送到服务端）"}])
+            if not prev_heartbeat:
+                add_logs(row["id"], [{"ts": now, "msg":
+                    f"上一次领取（{prev_wid or '未知'}）后没有收到 worker 的任何请求"
+                    "（领取响应可能没送到 worker），任务已重新领取"}])
+            else:
+                add_logs(row["id"], [{"ts": now, "msg":
+                    f"上一次领取（{prev_wid or '未知'}）的租约已过期，任务被重新领取"
+                    "（worker 掉线，或心跳请求没送到服务端）"}])
         add_logs(row["id"], [{"ts": now, "msg": f"worker 已领取任务（{wid}{'，v' + wver if wver else ''}，第 {row['attempts']} 次）"}])
         cfg = load_config()
         g = cfg["gemini"]

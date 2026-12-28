@@ -306,6 +306,10 @@ class Heartbeat(threading.Thread):
             return True
         return False
 
+    def beat_now(self):
+        """立刻同步发一次心跳（拿到任务后马上确认，让服务端把短确认租约续满）。"""
+        return self._beat()
+
     def run(self):
         while not self.stop_evt.wait(self.interval):
             self._beat()
@@ -497,17 +501,19 @@ def to_mp3(path, out_path):
     return out_path
 
 
-ALL_STYLES = ("gemini", "gemini-inline", "openai", "anthropic")
+ALL_STYLES = ("gemini", "gemini-inline", "openai", "openai-audio", "anthropic")
 
 
 def resolve_style(gemini):
-    """决定用哪种接口：gemini（官方 Files API）/ gemini-inline / openai / anthropic。"""
+    """决定用哪种接口：gemini（官方 Files API）/ gemini-inline / openai / openai-audio / anthropic。"""
     style = (gemini.get("api_style") or "auto").lower()
     base = (gemini.get("base_url") or "").rstrip("/")
     if style != "auto":
         return style
     if not base or "generativelanguage.googleapis.com" in base:
         return "gemini"
+    if base.endswith("/audio/transcriptions"):
+        return "openai-audio"
     if base.endswith("/chat/completions") or base.endswith("/v1"):
         return "openai"
     if base.endswith("/messages") or "/anthropic" in base:
@@ -518,11 +524,11 @@ def resolve_style(gemini):
 # 各网关对「本地音频」最靠谱的协议顺序（来自各家文档）：
 #   Zenmux：Anthropic 协议的音频必须用 gs:// 链接（base64 会被丢），本地文件官方建议走 Vertex AI；
 #   OpenRouter：chat/completions 的 input_audio 支持 mp3/wav 等格式；
-#   Kouri Ai：OpenAI 兼容为主。
+#   Kouri Ai：chat/completions 会把 input_audio 块丢掉，先走 /audio/transcriptions 上传文件。
 _GATEWAY_STYLE_ORDER = {
-    "zenmux.ai": ["gemini-inline", "openai", "anthropic", "gemini"],
-    "openrouter.ai": ["openai", "anthropic", "gemini-inline", "gemini"],
-    "kourichat.com": ["openai", "gemini-inline", "anthropic", "gemini"],
+    "zenmux.ai": ["gemini-inline", "openai", "openai-audio", "anthropic", "gemini"],
+    "openrouter.ai": ["openai", "openai-audio", "anthropic", "gemini-inline", "gemini"],
+    "kourichat.com": ["openai-audio", "openai", "gemini-inline", "anthropic", "gemini"],
 }
 
 
@@ -585,18 +591,21 @@ def join_chunks(texts):
 _GATEWAY_BASES = {
     "zenmux.ai": {
         "openai": "https://zenmux.ai/api/v1",
+        "openai-audio": "https://zenmux.ai/api/v1",
         "anthropic": "https://zenmux.ai/api/anthropic",
         "gemini": "https://zenmux.ai/api/vertex-ai",
         "gemini-inline": "https://zenmux.ai/api/vertex-ai",
     },
     "openrouter.ai": {
         "openai": "https://openrouter.ai/api/v1",
+        "openai-audio": "https://openrouter.ai/api/v1",
         "anthropic": "https://openrouter.ai/api",
         "gemini": "https://openrouter.ai/api/v1beta",
         "gemini-inline": "https://openrouter.ai/api/v1beta",
     },
     "kourichat.com": {
         "openai": "https://api.kourichat.com/v1",
+        "openai-audio": "https://api.kourichat.com/v1",
         "anthropic": "https://api.kourichat.com/v1",
         "gemini": "https://api.kourichat.com",
         "gemini-inline": "https://api.kourichat.com",
@@ -668,6 +677,13 @@ def _transcribe_part_once(part, part_mime, api_key, base, model, prompt,
             providers.gemini_delete(info["name"], api_key, base=base)
 
     size_mb = send_path.stat().st_size / 1048576
+    if style == "openai-audio":
+        # 上传文件：不做 base64，也不受内联上限限制
+        url = providers.endpoint_for(style, base, model)
+        log(f"  上传音频文件（{send_path.stat().st_size // 1024} KB）→ {url}")
+        return providers.openai_audio_upload(
+            base, api_key, model, prompt, str(send_path), log=log
+        )
     if size_mb > max_inline_mb:
         raise RuntimeError(
             f"片段有 {size_mb:.1f} MB，超过内联上限 {max_inline_mb:.0f} MB；"
@@ -818,6 +834,8 @@ def handle_job(job, gemini, lease_seconds=300, cancel_check_seconds=5, attempt=N
     # 心跳间隔取租约的 1/3，保证租约不会因为心跳太慢而过期
     hb = Heartbeat(jid, interval=max(5.0, min(60.0, float(lease_seconds) / 3)), attempt=attempt)
     hb.start()
+    # 服务端给 v1.4+ 的是一次短确认租约（ACK_SECONDS），拿到任务立刻确认一次把租约续满
+    hb.beat_now()
     start_job_log(jid)
     start_cancel_watch(jid, cancel_check_seconds)
     try:
@@ -907,7 +925,9 @@ def main():
             log(f"取任务失败：{e}")
             if args.once:
                 return 1
-            time.sleep(POLL_SECONDS)
+            # 尽快重新轮询：万一 /next 的响应丢了（任务其实已被领取），
+            # 下一次轮询能在短确认租约过期后立刻把任务拿回来
+            time.sleep(min(POLL_SECONDS, 1.0))
             continue
         job = data.get("job")
         if not job:

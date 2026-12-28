@@ -175,18 +175,20 @@ python3 test_resilience.py # 链路抖动：重试、断点续传、租约回收
 | Kouri Ai | `https://api.kourichat.com/v1` |
 | 自定义… | 自己填任意兼容地址 |
 
-转写和总结两个卡片都有这个预设下拉。设置页「接口方式」有四种：
+转写和总结两个卡片都有这个预设下拉。设置页「接口方式」有五种：
 
 | 方式 | 说明 |
 | --- | --- |
-| 自动 | 官方地址走 Files API；第三方地址按 URL 猜一种格式（`/v1`→OpenAI，`/anthropic` 或 `/messages`→Anthropic，其他→Gemini 内联），失败时自动换其他格式重试 |
+| 自动 | 官方地址走 Files API；第三方地址按 URL 猜一种格式（`/audio/transcriptions`→OpenAI 音频接口，`/v1`→OpenAI，`/anthropic` 或 `/messages`→Anthropic，其他→Gemini 内联），失败时自动换其他格式重试 |
 | Gemini 原生 | 官方 Files API（上传 → 轮询 → generateContent） |
 | Gemini 内联 | 把音频 base64 塞进 `generateContent` 的 `inline_data`，不依赖 Files API |
 | OpenAI 兼容 | 把音频 base64 塞进 `chat/completions` 的 `input_audio`（先转成 mp3） |
+| OpenAI 音频接口 | 把 mp3 以 multipart 上传到 `{base}/audio/transcriptions`（`file` + `model` + `prompt`），适合网关会丢 `input_audio` 的情况 |
 | Anthropic 兼容 | 把音频 base64 塞进 `messages` 的 `audio` content block |
 
 Zenmux、OpenRouter、Kouri Ai 这三家都同时支持 O/A/G 三种格式，所以「自动」模式下如果首选格式被拒
 （400/404/405/415/422/501），会依次换其他格式重试，不需要手动选。
+自动模式下 Kouri Ai 会先试「OpenAI 音频接口」（上传文件），OpenRouter 先试 OpenAI 兼容，Zenmux 先试 Gemini 内联。
 
 **总结模型**同样支持这三种格式（OpenAI Chat Completions / Anthropic Messages / Gemini generateContent），
 设置页「接口格式」是下拉选项框，选「自动」时按 Base URL 猜首选、被拒后自动换格式重试。
