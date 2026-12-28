@@ -1,233 +1,160 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-bs-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Scribe · 转写与总结</title>
+<link rel="stylesheet" href="/static/vendor/bootstrap.min.css">
 <style>
-  :root{
-    --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --line:#2a2f3a;
-    --text:#e6e8ee; --dim:#8b93a7; --accent:#5b8cff; --ok:#3ecf8e; --warn:#e0b341; --err:#e5534b;
-    --hover:#242936; --active:#232b3d; --drop:#1b2130; --shadow:rgba(0,0,0,.5);
-    --radius:10px;
-  }
-  /* 浅色：默认跟随系统，也可手动切换（data-theme 覆盖） */
-  @media (prefers-color-scheme: light){
-    :root:not([data-theme="dark"]){
-      --bg:#f5f6f8; --panel:#ffffff; --panel2:#f0f2f5; --line:#dfe3ea;
-      --text:#1b1f27; --dim:#6b7488; --accent:#2f6bff; --ok:#1a9c68; --warn:#b07d10; --err:#d13b33;
-      --hover:#e9edf4; --active:#e2e9f8; --drop:#eef3ff; --shadow:rgba(0,0,0,.18);
-    }
-  }
-  :root[data-theme="light"]{
-    --bg:#f5f6f8; --panel:#ffffff; --panel2:#f0f2f5; --line:#dfe3ea;
-    --text:#1b1f27; --dim:#6b7488; --accent:#2f6bff; --ok:#1a9c68; --warn:#b07d10; --err:#d13b33;
-    --hover:#e9edf4; --active:#e2e9f8; --drop:#eef3ff; --shadow:rgba(0,0,0,.18);
-  }
-  *{box-sizing:border-box}
-  html,body{margin:0;height:100%}
-  @supports (height:100dvh){ #app{height:100dvh} #login{height:100dvh} }
-  body{background:var(--bg);color:var(--text);font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
-  button,input,textarea,select{font:inherit;color:inherit}
-  a{color:var(--accent)}
-  .hidden{display:none !important}
-
-  /* 登录 */
-  #login{height:100%;display:flex;align-items:center;justify-content:center}
-  .loginbox{width:320px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:24px}
-  .loginbox h1{font-size:18px;margin:0 0 4px}
-  .loginbox p{color:var(--dim);margin:0 0 16px;font-size:13px}
-
-  /* 布局 */
+  /* 组件样式全部来自 Bootstrap 5；这里只留布局和主题微调 */
+  html,body{height:100%}
   #app{display:grid;grid-template-columns:280px 1fr;height:100%}
-  aside{background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
-  .brand{padding:16px 16px 12px;display:flex;align-items:center;justify-content:space-between}
-  .brand b{font-size:15px;letter-spacing:.5px}
-  .brand small{color:var(--dim)}
-  .uploadzone{margin:0 12px 12px;border:1px dashed var(--line);border-radius:var(--radius);padding:14px;text-align:center;color:var(--dim);cursor:pointer;transition:.15s}
-  .uploadzone:hover,.uploadzone.drag{border-color:var(--accent);color:var(--text);background:var(--drop)}
-  .uploadzone b{color:var(--text);display:block;margin-bottom:2px}
-  .progress{margin:0 12px 10px;height:4px;background:var(--panel2);border-radius:2px;overflow:hidden}
-  .progress > i{display:block;height:100%;width:0;background:var(--accent);transition:width .2s}
-  .joblist{flex:1;overflow:auto;padding:0 8px 8px}
-  .jobitem{padding:9px 10px;border-radius:8px;cursor:pointer;margin-bottom:2px}
-  .jobitem:hover{background:var(--hover)}
-  .jobitem.active{background:var(--active)}
-  .jobitem .t{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .jobitem .m{font-size:11px;color:var(--dim);display:flex;gap:6px;align-items:center;margin-top:2px}
-  .dot{width:6px;height:6px;border-radius:50%;display:inline-block}
-  .s-uploaded .dot{background:var(--warn)} .s-transcribing .dot{background:var(--accent)}
-  .s-transcribed .dot{background:var(--ok)} .s-summarizing .dot{background:var(--accent)}
-  .s-done .dot{background:var(--ok)} .s-failed .dot{background:var(--err)}
-  .asidefoot{border-top:1px solid var(--line);padding:8px;display:flex;gap:6px}
-
+  @supports (height:100dvh){ #app{height:100dvh} }
   main{display:flex;flex-direction:column;min-width:0;min-height:0}
-  .topbar{display:flex;align-items:center;gap:10px;padding:14px 20px;border-bottom:1px solid var(--line)}
-  .topbar h2{margin:0;font-size:16px;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .titlewrap{display:flex;align-items:center;gap:8px;flex:1;min-width:0}
-  .actions{display:flex;gap:8px;align-items:center;flex:0 0 auto}
-  #statusPill:empty{display:none}
-  .content{flex:1;overflow:auto;padding:20px}
-  .empty{color:var(--dim);text-align:center;margin-top:80px}
+  .hidden{display:none !important}
+  .titlewrap{min-width:0}
+  .home{max-width:760px}
+  .jc-main{min-width:0}
+  .loginbox{width:min(320px,100%)}
 
-  .btn{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer;transition:.15s}
-  .btn:hover{border-color:var(--line);background:var(--hover)}
-  .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
-  .btn.primary:hover{filter:brightness(1.08)}
-  .btn.danger{color:var(--err)}
-  .btn:disabled{opacity:.5;cursor:not-allowed}
-  .btn.sm{padding:3px 9px;font-size:12px}
-
-  .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);margin-bottom:16px}
-  .card > header{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line);font-size:13px;color:var(--dim)}
-  .card > header .grow{flex:1}
-  .card > .body{padding:14px}
-  .text{white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.75}
-  .meta{font-size:12px;color:var(--dim);margin-top:8px}
-
-  .field{margin-bottom:14px}
-  .field label{display:block;font-size:12px;color:var(--dim);margin-bottom:4px}
-  .field input[type=text],.field input[type=password],.field input[type=number],.field textarea,.field select{
-    width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 10px;outline:none}
-  .field input:focus,.field textarea:focus,.field select:focus{border-color:var(--accent)}
-  .field input:disabled,.field textarea:disabled,.field select:disabled{opacity:.55;cursor:not-allowed}
-  .field textarea{resize:vertical;min-height:80px;line-height:1.6}
-  .field .hint{font-size:11px;color:var(--dim);margin-top:4px}
-  .row{display:flex;gap:12px} .row > *{flex:1}
-  .seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
-  .seg button{background:transparent;border:0;padding:6px 14px;cursor:pointer;color:var(--dim)}
-  .seg button.on{background:var(--accent);color:#fff}
-  .toast{position:fixed;right:18px;bottom:18px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:10px 14px;max-width:360px;font-size:13px;box-shadow:0 8px 24px var(--shadow);z-index:99}
-  .toast.err{border-color:var(--err)} .toast.ok{border-color:var(--ok)}
-  .pill{font-size:11px;padding:1px 7px;border-radius:99px;background:var(--panel2);border:1px solid var(--line);color:var(--dim)}
-  code{background:var(--panel2);padding:1px 5px;border-radius:4px;font-size:12px}
-  /* 首页 */
-  .home{max-width:760px;margin:0 auto}
-  .hero h1{font-size:22px;margin:0 0 6px}
-  .hero p{color:var(--dim);margin:0 0 18px;font-size:13px}
-  .dropzone-big{border:2px dashed var(--line);border-radius:14px;padding:38px 20px;text-align:center;
-                cursor:pointer;transition:.15s;background:var(--panel)}
-  .dropzone-big:hover,.dropzone-big.drag{border-color:var(--accent);background:var(--drop)}
-  .dropzone-big .dz-icon{font-size:26px;line-height:1;margin-bottom:10px;color:var(--accent)}
-  .dropzone-big b{display:block;font-size:15px;margin-bottom:4px}
-  .dropzone-big span{color:var(--dim);font-size:12px}
-  .pastebox{margin-top:14px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
-  .pastebox summary{cursor:pointer;color:var(--dim);font-size:13px;outline:none}
-  .pastebox textarea{width:100%;margin:10px 0;background:var(--panel2);border:1px solid var(--line);
-                     border-radius:8px;padding:10px;resize:vertical;min-height:110px;outline:none}
-  .pastebox textarea:focus{border-color:var(--accent)}
-  .recent h3{font-size:13px;color:var(--dim);font-weight:normal;margin:26px 0 10px}
-  .jobcards{display:flex;flex-direction:column;gap:8px}
-  .jobcard{display:flex;align-items:center;gap:10px;background:var(--panel);border:1px solid var(--line);
-           border-radius:10px;padding:12px 14px;cursor:pointer;transition:.15s}
-  .jobcard:hover{border-color:var(--accent);background:var(--hover)}
-  .jobcard .jc-main{flex:1;min-width:0}
-  .jobcard .jc-title{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .jobcard .jc-meta{font-size:12px;color:var(--dim);display:flex;gap:8px;align-items:center;margin-top:3px}
-  .jobcard .jc-arrow{color:var(--dim);font-size:16px}
-  .home-empty{color:var(--dim);font-size:13px;padding:14px 0}
-
-  /* 移动端：侧栏变抽屉，顶栏按钮换行 */
-  .menu-btn{display:none}
-  .backdrop{display:none}
-  @media (max-width:760px){
-    #app{grid-template-columns:1fr}
-    aside{position:fixed;top:0;bottom:0;left:0;width:82vw;max-width:320px;z-index:60;
-          transform:translateX(-105%);transition:transform .2s ease;box-shadow:0 0 40px var(--shadow)}
-    aside.open{transform:translateX(0)}
-    .backdrop{display:block;position:fixed;inset:0;background:var(--shadow);z-index:55;opacity:0;
-              pointer-events:none;transition:opacity .2s}
-    .backdrop.show{opacity:1;pointer-events:auto}
-    .menu-btn{display:inline-flex;align-items:center;justify-content:center;min-width:36px;min-height:36px;padding:6px 8px}
-    .topbar{flex-wrap:wrap;padding:10px 12px;gap:8px;row-gap:8px}
-    .topbar h2{font-size:15px;flex:1 1 auto;min-width:0}
-    .titlewrap{flex:1 1 0;min-width:0}
-    #statusPill{flex:0 0 auto;white-space:nowrap}
-    #btnHome{min-width:36px;min-height:36px}
-    /* 操作按钮单独一行，横向可滑动，不再把标题挤成两行 */
-    .actions{flex:1 1 100%;overflow-x:auto;gap:6px;padding-bottom:2px;
-             -webkit-overflow-scrolling:touch;scrollbar-width:none}
-    .actions::-webkit-scrollbar{display:none}
-    .actions .btn{flex:0 0 auto;min-height:36px;padding:6px 12px;font-size:13px}
-    .content{padding:12px}
-    .card > .body{padding:12px}
-    .row{flex-direction:column;gap:0}
-    .row > *{flex:none}
-    .loginbox{width:min(320px,88vw)}
-    .uploadzone{padding:18px 14px}
-    .text{font-size:15px;line-height:1.8}
-    .toast{left:12px;right:12px;bottom:12px;max-width:none}
-    .hero h1{font-size:19px}
-    .dropzone-big{padding:30px 16px}
-    /* 分段选择器换行，不再撑破卡片 */
-    .seg{display:flex;flex-wrap:wrap;width:100%;max-width:100%}
-    .seg button{flex:1 1 auto;min-height:36px;padding:8px 10px;font-size:13px;white-space:nowrap}
-    .field{min-width:0}
-    .field input,.field textarea,.field select{min-width:0;max-width:100%}
-    .pastebox summary{padding:8px 0;min-height:36px;display:flex;align-items:center}
-    .btn.sm{min-height:34px}
-    .card > header .btn.sm{min-height:32px}
+  /* 侧栏：桌面端是普通栏，窄屏由 Bootstrap Offcanvas 接管 */
+  #sidebar{--bs-offcanvas-width:min(82vw,320px)}
+  #sidebar .offcanvas-body{display:flex;flex-direction:column;flex-grow:1;min-height:0;padding:0;overflow:hidden}
+  @media (min-width:768px){
+    #sidebar{display:flex;flex-direction:column;min-height:0;
+             background-color:var(--bs-body-bg) !important;border-right:1px solid var(--bs-border-color)}
   }
+  @media (max-width:767.98px){
+    #app{grid-template-columns:1fr}
+    .actions{flex:1 1 100%;overflow-x:auto;scrollbar-width:none}
+    .actions::-webkit-scrollbar{display:none}
+    .btn{min-height:34px}
+  }
+
+  /* Lucide 图标尺寸跟随字号 */
+  svg.lucide{width:1em;height:1em;vertical-align:-.125em;flex:0 0 auto}
+  .dz-icon svg{width:28px;height:28px}
+
+  /* 拖放区：Bootstrap 5 没有 dashed 边框工具类 */
+  .uploadzone{border:1px dashed var(--bs-border-color);border-radius:var(--bs-border-radius);cursor:pointer;transition:.15s}
+  .uploadzone:hover,.uploadzone.drag{border-color:var(--bs-primary);background:var(--bs-tertiary-bg)}
+  .dropzone-big{border:2px dashed var(--bs-border-color);border-radius:var(--bs-border-radius-lg);cursor:pointer;transition:.15s}
+  .dropzone-big:hover,.dropzone-big.drag{border-color:var(--bs-primary);background:var(--bs-tertiary-bg)}
+
+  /* 状态点颜色 */
+  .dot{width:.5rem;height:.5rem;border-radius:50%;display:inline-block;background:var(--bs-secondary-color)}
+  .s-uploaded .dot{background:var(--bs-warning)}
+  .s-transcribing .dot,.s-summarizing .dot{background:var(--bs-primary)}
+  .s-transcribed .dot,.s-done .dot{background:var(--bs-success)}
+  .s-failed .dot{background:var(--bs-danger)}
+  .jobitem.active{background-color:var(--bs-primary-bg-subtle);color:var(--bs-body-color)}
+
+  /* 文字稿保留换行 */
+  .text{white-space:pre-wrap;word-break:break-word}
+
+  /* .seg 钩子保留：分段选择器若出现，用 Bootstrap btn-group 排布 */
+  .seg{display:inline-flex;flex-wrap:wrap;max-width:100%}
+
+  /* Toast 语义色 */
+  .toast.ok{--bs-toast-border-color:var(--bs-success)}
+  .toast.err{--bs-toast-border-color:var(--bs-danger)}
+
+  /* 纯图标按钮的最小点击区 */
+  #btnHome,#btnMenu,#btnTheme{min-width:34px}
+  #sidebar .btn-close{min-width:34px;min-height:34px;padding:.5rem;background-size:1rem}
+
+  /* Worker Token 是长串，用等宽小字避免输入框内部横向滚动 */
+  .form-control.font-monospace{font-size:.7rem}
 </style>
 </head>
 <body>
 
-<div id="login">
-  <form class="loginbox" id="loginform">
-    <h1>Scribe</h1>
-    <p>音视频转写 · 总结</p>
-    <div class="field"><input type="password" id="pw" placeholder="访问密码" autocomplete="current-password" required></div>
-    <button class="btn primary" style="width:100%" type="submit">进入</button>
-    <div class="field" style="margin:10px 0 0"><span id="loginerr" style="color:var(--err);font-size:12px"></span></div>
+<div id="login" class="d-flex align-items-center justify-content-center min-vh-100 p-3">
+  <form class="loginbox card shadow-sm p-4" id="loginform">
+    <h1 class="h4 mb-1">Scribe</h1>
+    <p class="text-body-secondary small mb-3">音视频转写 · 总结</p>
+    <div class="field mb-3">
+      <input type="password" id="pw" class="form-control" placeholder="访问密码" autocomplete="current-password" required>
+    </div>
+    <button class="btn btn-primary w-100" type="submit"><i data-lucide="log-in"></i><span>进入</span></button>
+    <div class="field mt-2 mb-0"><span id="loginerr" class="text-danger small"></span></div>
   </form>
 </div>
 
 <div id="app" class="hidden">
-  <div class="backdrop" id="backdrop"></div>
-  <aside id="sidebar">
-    <div class="brand"><b>Scribe</b><small id="count"></small></div>
-    <div class="uploadzone" id="drop">
-      <b>上传音视频</b>
-      <span>点击选择，或把文件拖到这里</span>
-      <input type="file" id="file" class="hidden" accept="audio/*,video/*">
+  <div class="backdrop offcanvas-backdrop fade d-none" id="backdrop"></div>
+  <aside id="sidebar" class="offcanvas-md offcanvas-start">
+    <div class="brand d-flex align-items-center gap-2 px-3 pt-3 pb-2">
+      <b class="fs-6">Scribe</b>
+      <small id="count" class="badge text-bg-secondary"></small>
+      <button type="button" class="btn-close ms-auto d-md-none" data-bs-dismiss="offcanvas" aria-label="关闭"></button>
     </div>
-    <div class="progress hidden" id="prog"><i></i></div>
-    <div class="joblist" id="jobs"></div>
-    <div class="asidefoot">
-      <button class="btn sm" id="btnSettings" style="flex:1">设置</button>
-      <button class="btn sm" id="btnPaste" style="flex:1">粘贴文字稿</button>
-      <button class="btn sm" id="btnTheme" title="切换浅色/深色" style="flex:0 0 auto">◐</button>
+    <div class="offcanvas-body">
+      <div class="uploadzone mx-3 mb-3 p-3 text-center text-body-secondary" id="drop">
+        <b class="d-block text-body mb-1">上传音视频</b>
+        <span class="small">点击选择，或把文件拖到这里</span>
+        <input type="file" id="file" class="hidden" accept="audio/*,video/*">
+      </div>
+      <div class="progress hidden mx-3 mb-2" id="prog" style="height:6px"><div class="progress-bar"></div></div>
+      <div class="joblist list-group list-group-flush flex-grow-1 overflow-auto" id="jobs"></div>
+    </div>
+    <div class="asidefoot d-flex gap-2 p-2 border-top">
+      <button class="btn btn-sm btn-outline-secondary flex-fill" id="btnSettings"><i data-lucide="settings"></i><span>设置</span></button>
+      <button class="btn btn-sm btn-outline-secondary flex-fill" id="btnPaste"><i data-lucide="clipboard-paste"></i><span>粘贴文字稿</span></button>
+      <button class="btn btn-sm btn-outline-secondary" id="btnTheme" title="切换浅色/深色"><i data-lucide="moon"></i></button>
     </div>
   </aside>
 
   <main>
-    <div class="topbar">
-      <button class="btn sm menu-btn" id="btnMenu" aria-label="菜单">☰</button>
-      <button class="btn sm hidden" id="btnHome" title="返回首页">←</button>
-      <div class="titlewrap">
-        <h2 id="title">Scribe</h2>
-        <span class="pill" id="statusPill"></span>
+    <div class="topbar d-flex align-items-center gap-2 flex-wrap border-bottom px-3 py-2">
+      <button class="btn btn-sm btn-outline-secondary menu-btn d-md-none" id="btnMenu" aria-label="菜单"><i data-lucide="menu"></i></button>
+      <button class="btn btn-sm btn-outline-secondary hidden" id="btnHome" title="返回首页"><i data-lucide="arrow-left"></i></button>
+      <div class="titlewrap d-flex align-items-center gap-2 flex-grow-1">
+        <h2 id="title" class="fs-5 mb-0 text-truncate">Scribe</h2>
+        <span class="pill badge text-bg-secondary" id="statusPill"></span>
       </div>
-      <div class="actions">
-        <button class="btn sm hidden" id="btnRetry">重新转写</button>
-        <button class="btn sm hidden" id="btnSummarize">总结</button>
-        <button class="btn sm hidden" id="btnExport">导出 Markdown</button>
-        <button class="btn sm danger hidden" id="btnDelete">删除</button>
+      <div class="actions d-flex gap-2 align-items-center">
+        <button class="btn btn-sm btn-outline-secondary hidden" id="btnRetry"><i data-lucide="refresh-cw"></i><span>重新转写</span></button>
+        <button class="btn btn-sm btn-outline-primary hidden" id="btnSummarize"><i data-lucide="sparkles"></i><span>总结</span></button>
+        <button class="btn btn-sm btn-outline-secondary hidden" id="btnExport"><i data-lucide="download"></i><span>导出 Markdown</span></button>
+        <button class="btn btn-sm btn-outline-danger hidden" id="btnDelete"><i data-lucide="trash-2"></i><span>删除</span></button>
       </div>
     </div>
-    <div class="content" id="content"></div>
+    <div class="content flex-grow-1 overflow-auto p-3 p-md-4" id="content"></div>
   </main>
 </div>
 
+<div id="toasts" class="toast-container position-fixed bottom-0 end-0 p-3"></div>
+
+<script src="/static/vendor/bootstrap.bundle.min.js"></script>
+<script src="/static/vendor/lucide.min.js"></script>
 <script>
 const $ = s => document.querySelector(s);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const icon = (name, cls) => { const i = document.createElement('i'); i.setAttribute('data-lucide', name); if (cls) i.className = cls; return i; };
+/* 渲染后把 <i data-lucide> 换成 Lucide SVG；换完摘掉 data-lucide，避免重复扫描 */
+function icons() {
+  if (window.lucide) window.lucide.createIcons();
+  document.querySelectorAll('svg[data-lucide]').forEach(s => s.removeAttribute('data-lucide'));
+}
+function setLabel(btn, text) {
+  const s = btn.querySelector('span');
+  if (s) s.textContent = text; else btn.textContent = text;
+}
 let state = { jobs: [], current: null, settings: null, timer: null };
 
 function toast(msg, kind) {
-  const t = el('div', 'toast ' + (kind || ''), msg);
-  document.body.appendChild(t);
-  setTimeout(() => t.remove(), 4000);
+  const box = $('#toasts');
+  const t = el('div', 'toast ' + (kind || ''));
+  t.setAttribute('role', 'alert');
+  const body = el('div', 'toast-body d-flex align-items-center gap-2');
+  body.appendChild(icon(kind === 'err' ? 'circle-alert' : 'circle-check'));
+  body.appendChild(el('span', '', msg));
+  t.appendChild(body);
+  box.appendChild(t);
+  icons();
+  t.addEventListener('hidden.bs.toast', () => t.remove());
+  new bootstrap.Toast(t, { delay: 4000 }).show();
 }
 
 async function api(path, opts) {
@@ -269,16 +196,16 @@ function enterApp() {
   }, 3000);
 }
 
-/* ---------------- 主题 ---------------- */
+/* ---------------- 主题（Bootstrap 5.3 data-bs-theme） ---------------- */
 function currentTheme(){
   const saved = localStorage.getItem('scribe-theme');
   if (saved === 'light' || saved === 'dark') return saved;
   return matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
 }
 function applyTheme(t){
-  document.documentElement.setAttribute('data-theme', t);
+  document.documentElement.setAttribute('data-bs-theme', t);
   const b = $('#btnTheme');
-  if (b) b.textContent = t === 'light' ? '☀' : '◐';
+  if (b) { b.innerHTML = ''; b.appendChild(icon(t === 'light' ? 'sun' : 'moon')); icons(); }
 }
 function initTheme(){
   applyTheme(currentTheme());
@@ -293,15 +220,31 @@ $('#btnTheme').onclick = () => {
 };
 initTheme();
 
-/* ---------------- 移动端抽屉 ---------------- */
-function openDrawer(){ $('#sidebar').classList.add('open'); $('#backdrop').classList.add('show'); }
-function closeDrawer(){ $('#sidebar').classList.remove('open'); $('#backdrop').classList.remove('show'); }
-$('#btnMenu').onclick = () => $('#sidebar').classList.contains('open') ? closeDrawer() : openDrawer();
+/* ---------------- 移动端抽屉（Bootstrap Offcanvas） ---------------- */
+/* 遮罩沿用 Bootstrap 的 .offcanvas-backdrop 样式，但元素仍是 #backdrop，方便点击关闭 */
+function oc(){ return bootstrap.Offcanvas.getOrCreateInstance($('#sidebar'), { backdrop: false, scroll: true }); }
+function openDrawer(){ oc().show(); }
+function closeDrawer(){ const i = bootstrap.Offcanvas.getInstance($('#sidebar')); if (i) i.hide(); }
+$('#btnMenu').onclick = () => oc().toggle();
 $('#backdrop').onclick = closeDrawer;
+$('#sidebar').addEventListener('show.bs.offcanvas', () => {
+  const b = $('#backdrop'); b.classList.remove('d-none');
+  requestAnimationFrame(() => b.classList.add('show'));
+});
+$('#sidebar').addEventListener('hidden.bs.offcanvas', () => {
+  const b = $('#backdrop'); b.classList.remove('show'); b.classList.add('d-none');
+});
 
 /* ---------------- 任务列表 ---------------- */
 const STATUS = { uploaded: '待转写', transcribing: '转写中', transcribed: '已转写',
                  summarizing: '总结中', done: '已完成', failed: '失败' };
+const PILL = { uploaded: 'text-bg-warning', transcribing: 'text-bg-primary', transcribed: 'text-bg-success',
+               summarizing: 'text-bg-primary', done: 'text-bg-success', failed: 'text-bg-danger' };
+function setPill(status){
+  const p = $('#statusPill');
+  p.className = 'pill badge ' + (status ? (PILL[status] || 'text-bg-secondary') : 'text-bg-secondary');
+  p.textContent = status ? (STATUS[status] || status) : '';
+}
 
 async function refreshJobs(quiet) {
   try {
@@ -319,11 +262,12 @@ function renderJobs() {
   const box = $('#jobs');
   box.innerHTML = '';
   $('#count').textContent = state.jobs.length ? state.jobs.length + ' 个任务' : '';
-  if (!state.jobs.length) { box.appendChild(el('div', 'empty', '还没有任务')); return; }
+  if (!state.jobs.length) { box.appendChild(el('div', 'empty text-center text-body-secondary small p-3', '还没有任务')); return; }
   for (const j of state.jobs) {
-    const it = el('div', 'jobitem s-' + j.status + (state.current && state.current.id === j.id ? ' active' : ''));
-    it.appendChild(el('div', 't', j.title));
-    const m = el('div', 'm');
+    const it = el('div', 'jobitem list-group-item list-group-item-action s-' + j.status
+      + (state.current && state.current.id === j.id ? ' active' : ''));
+    it.appendChild(el('div', 't text-truncate', j.title));
+    const m = el('div', 'm small text-body-secondary d-flex gap-2 align-items-center');
     m.appendChild(el('span', 'dot'));
     m.appendChild(el('span', '', STATUS[j.status] || j.status));
     m.appendChild(el('span', '', '· ' + fmtTime(j.created_at)));
@@ -353,7 +297,7 @@ function showHome() {
   state.view = 'home';
   renderJobs();
   $('#title').textContent = 'Scribe';
-  $('#statusPill').textContent = '';
+  setPill(null);
   $('#btnHome').classList.add('hidden');
   ['#btnRetry','#btnSummarize','#btnExport','#btnDelete'].forEach(x => $(x).classList.add('hidden'));
   renderHome();
@@ -363,19 +307,21 @@ function showHome() {
 function renderHome() {
   const c = $('#content');
   c.innerHTML = '';
-  const wrap = el('div', 'home');
+  const wrap = el('div', 'home mx-auto');
 
-  const hero = el('div', 'hero');
-  hero.appendChild(el('h1', '', '上传音视频，转成文字稿'));
-  hero.appendChild(el('p', '', '支持音频和视频。转写完成后可以自动总结，也可以随时重新总结。'));
+  const hero = el('div', 'hero mb-4');
+  hero.appendChild(el('h1', 'h3 mb-2', '上传音视频，转成文字稿'));
+  hero.appendChild(el('p', 'text-body-secondary mb-0', '支持音频和视频。转写完成后可以自动总结，也可以随时重新总结。'));
   wrap.appendChild(hero);
 
   // 上传区
-  const dz = el('div', 'dropzone-big');
+  const dz = el('div', 'dropzone-big p-5 text-center');
   dz.id = 'dropzoneBig';
-  dz.appendChild(el('div', 'dz-icon', '↑'));
-  dz.appendChild(el('b', '', '点击选择文件，或把文件拖到这里'));
-  dz.appendChild(el('span', '', '支持 mp3 / m4a / wav / mp4 / mov 等常见格式'));
+  const dzIcon = el('div', 'dz-icon text-primary mb-2');
+  dzIcon.appendChild(icon('upload'));
+  dz.appendChild(dzIcon);
+  dz.appendChild(el('b', 'd-block fs-6 mb-1', '点击选择文件，或把文件拖到这里'));
+  dz.appendChild(el('span', 'text-body-secondary small', '支持 mp3 / m4a / wav / mp4 / mov 等常见格式'));
   const input = el('input');
   input.type = 'file'; input.accept = 'audio/*,video/*'; input.className = 'hidden'; input.id = 'fileBig';
   dz.appendChild(input);
@@ -387,23 +333,26 @@ function renderHome() {
   wrap.appendChild(dz);
 
   // 上传进度
-  const prog = el('div', 'progress hidden');
+  const prog = el('div', 'progress hidden mt-3');
   prog.id = 'progBig';
-  prog.style.margin = '10px 0 0';
-  prog.appendChild(el('i'));
+  prog.style.height = '6px';
+  prog.appendChild(el('div', 'progress-bar'));
   wrap.appendChild(prog);
 
   // 粘贴文字稿
-  const details = el('details', 'pastebox');
-  details.appendChild(el('summary', '', '没有音频？直接粘贴文字稿来总结'));
-  const ta = el('textarea');
+  const details = el('details', 'pastebox card mt-3');
+  details.appendChild(el('summary', 'card-body py-3 text-body-secondary', '没有音频？直接粘贴文字稿来总结'));
+  const pasteBody = el('div', 'card-body pt-0');
+  const ta = el('textarea', 'form-control mb-2');
   ta.placeholder = '把文字稿粘贴到这里…';
-  details.appendChild(ta);
-  const pasteBtn = el('button', 'btn primary', '总结这段文字');
+  pasteBody.appendChild(ta);
+  const pasteBtn = el('button', 'btn btn-primary');
+  pasteBtn.appendChild(icon('sparkles'));
+  pasteBtn.appendChild(el('span', '', '总结这段文字'));
   pasteBtn.onclick = async () => {
     const text = ta.value.trim();
     if (!text) return toast('先粘贴文字稿', 'err');
-    pasteBtn.disabled = true; pasteBtn.textContent = '提交中…';
+    pasteBtn.disabled = true; setLabel(pasteBtn, '提交中…');
     try {
       const d = await api('/api/jobs/text', { method: 'POST',
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
@@ -411,30 +360,33 @@ function renderHome() {
       await refreshJobs();
       openJob(d.id);
     } catch (e) { toast(e.message, 'err'); }
-    pasteBtn.disabled = false; pasteBtn.textContent = '总结这段文字';
+    pasteBtn.disabled = false; setLabel(pasteBtn, '总结这段文字');
   };
-  details.appendChild(pasteBtn);
+  pasteBody.appendChild(pasteBtn);
+  details.appendChild(pasteBody);
   wrap.appendChild(details);
 
   // 最近任务
   const recent = el('div', 'recent');
-  recent.appendChild(el('h3', '', state.jobs.length ? '最近任务' : '还没有任务'));
+  recent.appendChild(el('h3', 'h6 fw-normal text-body-secondary mt-4 mb-2', state.jobs.length ? '最近任务' : '还没有任务'));
   if (!state.jobs.length) {
-    recent.appendChild(el('div', 'home-empty', '上传一个文件或粘贴一段文字稿，任务会出现在这里。'));
+    recent.appendChild(el('div', 'home-empty text-body-secondary small py-3', '上传一个文件或粘贴一段文字稿，任务会出现在这里。'));
   } else {
-    const cards = el('div', 'jobcards');
+    const cards = el('div', 'jobcards list-group');
     for (const j of state.jobs.slice(0, 20)) {
-      const card = el('div', 'jobcard s-' + j.status);
-      const main = el('div', 'jc-main');
-      main.appendChild(el('div', 'jc-title', j.title));
-      const meta = el('div', 'jc-meta');
+      const card = el('div', 'jobcard list-group-item list-group-item-action s-' + j.status + ' d-flex align-items-center gap-3');
+      const main = el('div', 'jc-main flex-grow-1');
+      main.appendChild(el('div', 'jc-title text-truncate', j.title));
+      const meta = el('div', 'jc-meta small text-body-secondary d-flex gap-2 align-items-center');
       meta.appendChild(el('span', 'dot'));
       meta.appendChild(el('span', '', STATUS[j.status] || j.status));
       meta.appendChild(el('span', '', '· ' + fmtTime(j.created_at)));
       if (j.size) meta.appendChild(el('span', '', '· ' + fmtSize(j.size)));
       main.appendChild(meta);
       card.appendChild(main);
-      card.appendChild(el('div', 'jc-arrow', '›'));
+      const arrow = el('div', 'jc-arrow text-body-secondary');
+      arrow.appendChild(icon('chevron-right'));
+      card.appendChild(arrow);
       card.onclick = () => openJob(j.id);
       cards.appendChild(card);
     }
@@ -443,6 +395,7 @@ function renderHome() {
   wrap.appendChild(recent);
 
   c.appendChild(wrap);
+  icons();
 }
 
 $('#btnHome').onclick = showHome;
@@ -476,13 +429,13 @@ function renderJob() {
   c.innerHTML = '';
   if (!j) return;
   $('#title').textContent = j.title;
-  $('#statusPill').textContent = STATUS[j.status] || j.status;
+  setPill(j.status);
   $('#btnRetry').classList.toggle('hidden', !(j.status === 'failed' || j.status === 'uploaded') || j.file_deleted);
   $('#btnSummarize').classList.toggle('hidden', !j.has_transcript);
   $('#btnExport').classList.toggle('hidden', !(j.has_transcript || j.has_summary));
   $('#btnDelete').classList.remove('hidden');
 
-  const info = el('div', 'meta');
+  const info = el('div', 'meta small text-body-secondary mb-3');
   const bits = [];
   if (j.filename) bits.push(j.filename);
   if (j.size) bits.push(fmtSize(j.size));
@@ -492,53 +445,57 @@ function renderJob() {
   c.appendChild(info);
 
   if (j.error) {
-    const card = el('div', 'card');
-    const b = el('div', 'body');
+    const card = el('div', 'card border-danger mb-3');
+    const b = el('div', 'card-body body text-danger');
     b.appendChild(el('div', 'text', j.error));
-    b.style.color = 'var(--err)';
     card.appendChild(b);
     c.appendChild(card);
   }
 
   if (j.status === 'uploaded') {
-    c.appendChild(el('div', 'empty', '等待 worker 领取任务…（worker 需要在能访问 Google 的机器上运行）'));
+    c.appendChild(el('div', 'empty text-center text-body-secondary my-5', '等待 worker 领取任务…（worker 需要在能访问 Google 的机器上运行）'));
   }
   if (j.status === 'transcribing') {
-    c.appendChild(el('div', 'empty', j.lease_expired
+    c.appendChild(el('div', 'empty text-center text-body-secondary my-5', j.lease_expired
       ? 'worker 掉线了（心跳超时），任务会在下一次领取时自动重排。'
       : '正在转写，稍等…'));
   }
 
   if (j.has_transcript) {
-    const card = el('div', 'card');
-    const h = el('header');
-    h.appendChild(el('span', 'grow', '文字稿'));
-    const copy = el('button', 'btn sm', '复制');
+    const card = el('div', 'card mb-3');
+    const h = el('div', 'card-header d-flex align-items-center gap-2');
+    h.appendChild(el('span', 'flex-grow-1', '文字稿'));
+    const copy = el('button', 'btn btn-sm btn-outline-secondary');
+    copy.appendChild(icon('copy'));
+    copy.appendChild(el('span', '', '复制'));
     copy.onclick = () => { navigator.clipboard.writeText(j.transcript); toast('已复制', 'ok'); };
     h.appendChild(copy);
     card.appendChild(h);
-    const body = el('div', 'body');
+    const body = el('div', 'card-body body');
     body.appendChild(el('div', 'text', j.transcript));
     card.appendChild(body);
     c.appendChild(card);
   }
 
   if (j.has_summary) {
-    const card = el('div', 'card');
-    const h = el('header');
-    h.appendChild(el('span', 'grow', '总结'));
-    const copy = el('button', 'btn sm', '复制');
+    const card = el('div', 'card mb-3');
+    const h = el('div', 'card-header d-flex align-items-center gap-2');
+    h.appendChild(el('span', 'flex-grow-1', '总结'));
+    const copy = el('button', 'btn btn-sm btn-outline-secondary');
+    copy.appendChild(icon('copy'));
+    copy.appendChild(el('span', '', '复制'));
     copy.onclick = () => { navigator.clipboard.writeText(j.summary); toast('已复制', 'ok'); };
     h.appendChild(copy);
     card.appendChild(h);
-    const body = el('div', 'body');
+    const body = el('div', 'card-body body');
     body.appendChild(el('div', 'text', j.summary));
     if (j.summary_meta && j.summary_meta.model) {
-      body.appendChild(el('div', 'meta', '模型：' + j.summary_meta.model));
+      body.appendChild(el('div', 'meta small text-body-secondary mt-2', '模型：' + j.summary_meta.model));
     }
     card.appendChild(body);
     c.appendChild(card);
   }
+  icons();
 }
 
 $('#btnDelete').onclick = async () => {
@@ -561,14 +518,14 @@ $('#btnRetry').onclick = async () => {
 
 $('#btnSummarize').onclick = async () => {
   const btn = $('#btnSummarize');
-  btn.disabled = true; btn.textContent = '总结中…';
+  btn.disabled = true; setLabel(btn, '总结中…');
   try {
     await api('/api/jobs/' + state.current.id + '/summarize', { method: 'POST',
       headers: { 'Content-Type': 'application/json' }, body: '{}' });
     toast('总结完成', 'ok');
     await refreshCurrent();
   } catch (e) { toast(e.message, 'err'); }
-  btn.disabled = false; btn.textContent = '总结';
+  btn.disabled = false; setLabel(btn, '总结');
 };
 
 $('#btnExport').onclick = () => {
@@ -627,20 +584,30 @@ $('#btnSettings').onclick = async () => {
   } catch (e) { toast(e.message, 'err'); }
 };
 
-function field(label, input, hint) {
-  const f = el('div', 'field');
-  f.appendChild(el('label', '', label));
+function field(label, input, hint, colCls) {
+  const f = el('div', 'field' + (colCls ? ' ' + colCls : ' mb-3'));
+  f.appendChild(el('label', 'form-label', label));
   f.appendChild(input);
-  if (hint) f.appendChild(el('div', 'hint', hint));
+  if (hint) f.appendChild(el('div', 'hint form-text', hint));
   return f;
 }
 function input(type, value, placeholder) {
-  const i = el('input'); i.type = type; i.value = value || ''; if (placeholder) i.placeholder = placeholder;
+  const i = el('input', 'form-control'); i.type = type; i.value = value || ''; if (placeholder) i.placeholder = placeholder;
   return i;
 }
 function textarea(value, rows) {
-  const t = el('textarea'); t.value = value || ''; if (rows) t.rows = rows;
+  const t = el('textarea', 'form-control'); t.value = value || ''; if (rows) t.rows = rows;
   return t;
+}
+function checkbox(label, checked, id) {
+  const wrap = el('div', 'form-check mb-3');
+  const cb = el('input', 'form-check-input'); cb.type = 'checkbox'; cb.checked = !!checked;
+  if (id) cb.id = id;
+  const lb = el('label', 'form-check-label', label);
+  if (id) lb.setAttribute('for', id);
+  wrap.appendChild(cb);
+  wrap.appendChild(lb);
+  return { wrap, cb };
 }
 
 /* 第三方网关预设：选一个就自动填 Base URL；也可以选「自定义」自己填 */
@@ -660,7 +627,7 @@ function presetForBase(base) {
 }
 
 function gatewaySelect(currentBase, onPick) {
-  const sel = el('select');
+  const sel = el('select', 'form-select');
   const cur = presetForBase(currentBase);
   GATEWAY_PRESETS.forEach(p => {
     const o = el('option', '', p.label); o.value = p.id;
@@ -676,14 +643,14 @@ function renderSettings() {
   const c = $('#content');
   c.innerHTML = '';
   $('#title').textContent = '设置';
-  $('#statusPill').textContent = '';
+  setPill(null);
   ['#btnRetry','#btnSummarize','#btnExport','#btnDelete'].forEach(x => $(x).classList.add('hidden'));
 
   /* Gemini */
   const g = s.gemini;
-  const card1 = el('div', 'card');
-  card1.appendChild(el('header', '', 'Gemini 转写（由 worker 调用）'));
-  const b1 = el('div', 'body');
+  const card1 = el('div', 'card mb-3');
+  card1.appendChild(el('div', 'card-header', 'Gemini 转写（由 worker 调用）'));
+  const b1 = el('div', 'card-body body');
   const gKey = input('password', g.api_key, 'AIza...');
   b1.appendChild(field('API Key', gKey, '留空表示不修改；Key 存在服务器数据库里，不会回传给浏览器。'));
   const gModel = input('text', g.model, 'gemini-2.5-flash');
@@ -696,13 +663,13 @@ function renderSettings() {
   });
   gBase.disabled = (presetForBase(g.base_url) !== 'custom');
   b1.appendChild(field('服务商', gPreset, '选一个预设会自动填 Base URL；选「自定义」可以填任意兼容地址。'));
-  const row1 = el('div', 'row');
-  row1.appendChild(field('模型', gModel));
-  row1.appendChild(field('Base URL', gBase));
+  const row1 = el('div', 'row g-3 mb-3');
+  row1.appendChild(field('模型', gModel, null, 'col-12 col-sm-6'));
+  row1.appendChild(field('Base URL', gBase, null, 'col-12 col-sm-6'));
   b1.appendChild(row1);
 
   // 接口方式（下拉选项框）
-  const styleSel = el('select');
+  const styleSel = el('select', 'form-select');
   [['auto', '自动（按地址猜，失败自动换格式）'],
    ['gemini', 'Gemini 原生（Files API）'],
    ['gemini-inline', 'Gemini 内联（inline_data）'],
@@ -724,18 +691,15 @@ function renderSettings() {
   const gChunk = input('number', g.chunk_seconds);
   b1.appendChild(field('长音频分段长度（秒）', gChunk, '超过这个长度的文件会先用 ffmpeg 切成音频片段再逐段转写，默认 1800。'));
 
-  const silenceWrap = el('label');
-  silenceWrap.style.cssText = 'display:flex;gap:8px;align-items:center;font-size:13px;cursor:pointer;margin-bottom:10px';
-  const silenceCb = el('input'); silenceCb.type = 'checkbox'; silenceCb.checked = g.split_at_silence !== false;
-  silenceWrap.appendChild(silenceCb);
-  silenceWrap.appendChild(el('span', '', '在静音处切分（避免切在一句话或一个字中间）'));
-  b1.appendChild(silenceWrap);
+  const silence = checkbox('在静音处切分（避免切在一句话或一个字中间）', g.split_at_silence !== false, 'silenceCb');
+  const silenceCb = silence.cb;
+  b1.appendChild(silence.wrap);
 
-  const rowS = el('div', 'row');
+  const rowS = el('div', 'row g-3 mb-3');
   const gSilDb = input('number', g.silence_db);
   const gSilMin = input('number', g.silence_min);
-  rowS.appendChild(field('静音阈值（dB）', gSilDb, '低于这个音量视为静音，默认 -35。'));
-  rowS.appendChild(field('最短静音（秒）', gSilMin, '静音至少持续这么久才算切点，默认 0.35。'));
+  rowS.appendChild(field('静音阈值（dB）', gSilDb, '低于这个音量视为静音，默认 -35。', 'col-12 col-sm-6'));
+  rowS.appendChild(field('最短静音（秒）', gSilMin, '静音至少持续这么久才算切点，默认 0.35。', 'col-12 col-sm-6'));
   b1.appendChild(rowS);
 
   const gCtx = input('number', g.context_chars);
@@ -745,11 +709,11 @@ function renderSettings() {
 
   /* 总结 */
   const m = s.summary;
-  const card2 = el('div', 'card');
-  card2.appendChild(el('header', '', '总结模型'));
-  const b2 = el('div', 'body');
+  const card2 = el('div', 'card mb-3');
+  card2.appendChild(el('div', 'card-header', '总结模型'));
+  const b2 = el('div', 'card-body body');
 
-  const fmtSel = el('select');
+  const fmtSel = el('select', 'form-select');
   [['auto', '自动（按地址猜，失败自动换格式）'],
    ['openai', 'OpenAI Chat Completions'],
    ['anthropic', 'Anthropic Messages'],
@@ -775,9 +739,9 @@ function renderSettings() {
   b2.appendChild(field('Base URL', mBase, 'OpenAI 格式填到 /v1 即可；Anthropic 格式填到域名即可（会自动补 /v1/messages）。'));
   const mKey = input('password', m.api_key, 'sk-...');
   const mModel = input('text', m.model, 'deepseek-chat');
-  const row2 = el('div', 'row');
-  row2.appendChild(field('API Key', mKey));
-  row2.appendChild(field('模型', mModel));
+  const row2 = el('div', 'row g-3 mb-3');
+  row2.appendChild(field('API Key', mKey, null, 'col-12 col-sm-6'));
+  row2.appendChild(field('模型', mModel, null, 'col-12 col-sm-6'));
   b2.appendChild(row2);
   const mMax = input('number', m.max_tokens);
   b2.appendChild(field('max_tokens', mMax));
@@ -785,24 +749,24 @@ function renderSettings() {
   b2.appendChild(field('System 提示词', mSys));
   const mUser = textarea(m.user_prompt, 8);
   b2.appendChild(field('用户提示词模板', mUser, '用 {transcript} 代表文字稿。'));
-  const autoWrap = el('label');
-  autoWrap.style.cssText = 'display:flex;gap:8px;align-items:center;font-size:13px;cursor:pointer';
-  const autoCb = el('input'); autoCb.type = 'checkbox'; autoCb.checked = !!m.auto;
-  autoWrap.appendChild(autoCb); autoWrap.appendChild(el('span', '', '转写完成后自动总结'));
-  b2.appendChild(autoWrap);
+  const auto = checkbox('转写完成后自动总结', m.auto, 'autoCb');
+  const autoCb = auto.cb;
+  b2.appendChild(auto.wrap);
   card2.appendChild(b2);
   c.appendChild(card2);
 
   /* worker */
-  const card3 = el('div', 'card');
-  card3.appendChild(el('header', '', 'Worker 接入'));
-  const b3 = el('div', 'body');
-  const tokRow = el('div', 'row');
+  const card3 = el('div', 'card mb-3');
+  card3.appendChild(el('div', 'card-header', 'Worker 接入'));
+  const b3 = el('div', 'card-body body');
+  const tokRow = el('div', 'row g-3 mb-3');
   const tokIn = input('text', s.worker_token);
   tokIn.readOnly = true;
-  tokRow.appendChild(field('Worker Token', tokIn));
-  const rot = el('button', 'btn', '重新生成');
-  rot.style.marginTop = '22px';
+  tokIn.classList.add('font-monospace');
+  tokRow.appendChild(field('Worker Token', tokIn, null, 'col-12 col-sm-8'));
+  const rot = el('button', 'btn btn-outline-secondary');
+  rot.appendChild(icon('refresh-cw'));
+  rot.appendChild(el('span', '', '重新生成'));
   rot.onclick = async () => {
     if (!confirm('重新生成后，旧的 worker 会连不上，需要更新它的 SCRIBE_WORKER_TOKEN。')) return;
     try {
@@ -811,12 +775,13 @@ function renderSettings() {
       toast('已重新生成', 'ok');
     } catch (e) { toast(e.message, 'err'); }
   };
-  tokRow.appendChild(rot);
+  const rotWrap = el('div', 'col-12 col-sm-4 d-flex align-items-end');
+  rotWrap.appendChild(rot);
+  tokRow.appendChild(rotWrap);
   b3.appendChild(tokRow);
-  const cmd = el('div', 'field');
-  cmd.appendChild(el('label', '', '在能访问 Google 的机器上运行'));
-  const pre = el('pre');
-  pre.style.cssText = 'background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:10px;overflow:auto;font-size:12px;margin:0';
+  const cmd = el('div', 'field mb-3');
+  cmd.appendChild(el('label', 'form-label', '在能访问 Google 的机器上运行'));
+  const pre = el('pre', 'bg-body-tertiary border rounded p-2 small overflow-auto mb-0');
   pre.textContent =
 `SCRIBE_SERVER=${location.origin} \\
 SCRIBE_WORKER_TOKEN=${tokIn.value} \\
@@ -824,12 +789,9 @@ GEMINI_API_KEY=你的key \\
 python3 worker.py`;
   cmd.appendChild(pre);
   b3.appendChild(cmd);
-  const delWrap = el('label');
-  delWrap.style.cssText = 'display:flex;gap:8px;align-items:center;font-size:13px;cursor:pointer';
-  const delCb = el('input'); delCb.type = 'checkbox'; delCb.checked = !!s.delete_after_transcribe;
-  delWrap.appendChild(delCb);
-  delWrap.appendChild(el('span', '', '转写完成后立刻删除服务器上的原始文件（省空间）'));
-  b3.appendChild(delWrap);
+  const del = checkbox('转写完成后立刻删除服务器上的原始文件（省空间）', s.delete_after_transcribe, 'delCb');
+  const delCb = del.cb;
+  b3.appendChild(del.wrap);
   const keep = input('number', s.keep_days);
   b3.appendChild(field('任务保留天数', keep, '超过天数的任务（含文字稿）会被清理。'));
   const lease = input('number', s.lease_seconds);
@@ -837,7 +799,9 @@ python3 worker.py`;
   card3.appendChild(b3);
   c.appendChild(card3);
 
-  const save = el('button', 'btn primary', '保存设置');
+  const save = el('button', 'btn btn-primary');
+  save.appendChild(icon('save'));
+  save.appendChild(el('span', '', '保存设置'));
   save.onclick = async () => {
     const payload = {
       gemini: { api_key: gKey.value, model: gModel.value.trim(), base_url: gBase.value.trim(),
@@ -863,6 +827,7 @@ python3 worker.py`;
     } catch (e) { toast(e.message, 'err'); }
   };
   c.appendChild(save);
+  icons();
 }
 
 boot();

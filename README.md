@@ -26,7 +26,8 @@
 | `server.py` | 网站 + HTTP API + 任务队列（纯标准库，无第三方依赖） |
 | `worker.py` | 转写 worker：领任务、调 Gemini、交文字稿；也支持本地文件模式 |
 | `providers.py` | Gemini / OpenAI 兼容 / Anthropic 兼容 三个接口的实现 |
-| `web/index.html` | 单页前端（无构建步骤，原生 JS） |
+| `web/index.html` | 单页前端（Bootstrap 5.3 + Lucide 图标，原生 JS，无构建步骤） |
+| `web/vendor/` | 本地化的 Bootstrap 5.3.3 与 Lucide 0.454.0（不走 CDN，离线可用） |
 | `test_e2e.py` | 端到端冒烟测试（假 Gemini + 假总结接口，不花钱） |
 | `test_resilience.py` | 链路抖动测试：重试、断点续传、租约回收、spool 补推 |
 | `test_chunking.py` | 切分测试：静音检测、切点规划、跨段提示词、拼接 |
