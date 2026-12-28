@@ -82,7 +82,30 @@
   .toast.err{border-color:var(--err)} .toast.ok{border-color:var(--ok)}
   .pill{font-size:11px;padding:1px 7px;border-radius:99px;background:var(--panel2);border:1px solid var(--line);color:var(--dim)}
   code{background:var(--panel2);padding:1px 5px;border-radius:4px;font-size:12px}
-  @media (max-width:760px){ #app{grid-template-columns:1fr} aside{display:none} }
+  /* 移动端：侧栏变抽屉，顶栏按钮换行 */
+  .menu-btn{display:none}
+  .backdrop{display:none}
+  @media (max-width:760px){
+    #app{grid-template-columns:1fr}
+    aside{position:fixed;top:0;bottom:0;left:0;width:82vw;max-width:320px;z-index:60;
+          transform:translateX(-105%);transition:transform .2s ease;box-shadow:0 0 40px rgba(0,0,0,.5)}
+    aside.open{transform:translateX(0)}
+    .backdrop{display:block;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:55;opacity:0;
+              pointer-events:none;transition:opacity .2s}
+    .backdrop.show{opacity:1;pointer-events:auto}
+    .menu-btn{display:inline-flex;align-items:center;justify-content:center;min-width:34px;padding:6px 8px}
+    .topbar{flex-wrap:wrap;padding:10px 12px;gap:8px}
+    .topbar h2{font-size:15px;flex:1 1 auto;min-width:0}
+    .topbar .btn.sm{padding:5px 10px}
+    .content{padding:12px}
+    .card > .body{padding:12px}
+    .row{flex-direction:column;gap:0}
+    .row > *{flex:none}
+    .loginbox{width:min(320px,88vw)}
+    .uploadzone{padding:18px 14px}
+    .text{font-size:15px;line-height:1.8}
+    .toast{left:12px;right:12px;bottom:12px;max-width:none}
+  }
 </style>
 </head>
 <body>
@@ -98,7 +121,8 @@
 </div>
 
 <div id="app" class="hidden">
-  <aside>
+  <div class="backdrop" id="backdrop"></div>
+  <aside id="sidebar">
     <div class="brand"><b>Scribe</b><small id="count"></small></div>
     <div class="uploadzone" id="drop">
       <b>上传音视频</b>
@@ -115,6 +139,7 @@
 
   <main>
     <div class="topbar">
+      <button class="btn sm menu-btn" id="btnMenu" aria-label="菜单">☰</button>
       <h2 id="title">选择一个任务</h2>
       <span id="statusPill"></span>
       <button class="btn sm hidden" id="btnRetry">重新转写</button>
@@ -123,7 +148,7 @@
       <button class="btn sm danger hidden" id="btnDelete">删除</button>
     </div>
     <div class="content" id="content">
-      <div class="empty">左边上传一个音频或视频，或者粘贴一段文字稿。</div>
+      <div class="empty">点左上角 ☰ 上传音频或视频，或者粘贴一段文字稿。</div>
     </div>
   </main>
 </div>
@@ -177,6 +202,12 @@ function enterApp() {
   }, 3000);
 }
 
+/* ---------------- 移动端抽屉 ---------------- */
+function openDrawer(){ $('#sidebar').classList.add('open'); $('#backdrop').classList.add('show'); }
+function closeDrawer(){ $('#sidebar').classList.remove('open'); $('#backdrop').classList.remove('show'); }
+$('#btnMenu').onclick = () => $('#sidebar').classList.contains('open') ? closeDrawer() : openDrawer();
+$('#backdrop').onclick = closeDrawer;
+
 /* ---------------- 任务列表 ---------------- */
 const STATUS = { uploaded: '待转写', transcribing: '转写中', transcribed: '已转写',
                  summarizing: '总结中', done: '已完成', failed: '失败' };
@@ -227,6 +258,7 @@ async function openJob(id) {
     state.current = await api('/api/jobs/' + id);
     renderJobs();
     renderJob();
+    closeDrawer();
   } catch (e) { toast(e.message, 'err'); }
 }
 
@@ -383,6 +415,7 @@ function upload(file) {
 
 /* ---------------- 粘贴文字稿 ---------------- */
 $('#btnPaste').onclick = () => {
+  closeDrawer();
   const text = prompt('粘贴文字稿（会直接进入「已转写」，然后自动总结）：');
   if (!text || !text.trim()) return;
   api('/api/jobs/text', { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -393,6 +426,7 @@ $('#btnPaste').onclick = () => {
 
 /* ---------------- 设置 ---------------- */
 $('#btnSettings').onclick = async () => {
+  closeDrawer();
   try {
     state.settings = await api('/api/settings');
     renderSettings();
