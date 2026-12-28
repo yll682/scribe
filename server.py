@@ -238,6 +238,8 @@ def job_row_to_dict(row, with_text=True):
         "has_transcript": bool(row["transcript"]),
         "has_summary": bool(row["summary"]),
         "last_log_at": last_log_ts(row["id"]),
+        "heartbeat": row["heartbeat"] or 0,
+        "worker_id": row["worker_id"] or "",
     }
     if with_text:
         d["transcript"] = row["transcript"] or ""
@@ -815,6 +817,10 @@ class Handler(BaseHTTPRequestHandler):
             lease = float(cfg.get("lease_seconds") or 300)
             now = time.time()
             update_job(jid, lease_until=now + lease, heartbeat=now)
+            # 旧版 worker 不会推日志：服务端在心跳时补一条，保证页面不是「暂无日志」
+            last = last_log_ts(jid)
+            if last is None or now - last > 60:
+                add_logs(jid, [{"ts": now, "msg": "worker 心跳正常，正在处理（worker 未上报详细日志，可能是旧版本）"}])
             return self._send(200, {"ok": True, "lease_until": now + lease})
 
         m = re.fullmatch(r"/api/worker/([0-9a-f]+)/result", path)
@@ -834,6 +840,7 @@ class Handler(BaseHTTPRequestHandler):
             update_job(jid, transcript=transcript, status="transcribed",
                        transcript_meta=json.dumps(body.get("meta") or {}, ensure_ascii=False), error=None,
                        lease_until=0)
+            add_logs(jid, [{"ts": time.time(), "msg": f"收到文字稿（{len(transcript)} 字）"}])
             cfg = load_config()
             if cfg.get("delete_after_transcribe") and row["file_path"]:
                 try:
@@ -852,7 +859,9 @@ class Handler(BaseHTTPRequestHandler):
             if not get_job(jid):
                 return self._send(404, {"error": "任务不存在"})
             body = self._json_body()
-            update_job(jid, status="failed", error=(body.get("error") or "worker 报告失败")[:2000], lease_until=0)
+            err = (body.get("error") or "worker 报告失败")[:2000]
+            update_job(jid, status="failed", error=err, lease_until=0)
+            add_logs(jid, [{"ts": time.time(), "msg": f"worker 报告失败：{err[:300]}"}])
             return self._send(200, {"ok": True})
 
         return self._send(404, {"error": "not found"})
@@ -990,13 +999,16 @@ class Handler(BaseHTTPRequestHandler):
             ).fetchone()
             if not row:
                 return self._send(200, {"job": None})
+            wid = self.headers.get("X-Worker-Id") or "worker"
+            wver = self.headers.get("X-Worker-Version") or ""
             db().execute(
                 "UPDATE jobs SET status='transcribing', updated_at=?, lease_until=?, "
                 "worker_id=?, attempts=COALESCE(attempts,0)+1, heartbeat=? WHERE id=?",
-                (now, now + lease, self.headers.get("X-Worker-Id") or "worker", now, row["id"]),
+                (now, now + lease, wid, now, row["id"]),
             )
             db().commit()
             row = get_job(row["id"])
+        add_logs(row["id"], [{"ts": now, "msg": f"worker 已领取任务（{wid}{'，v' + wver if wver else ''}，第 {row['attempts']} 次）"}])
         cfg = load_config()
         g = cfg["gemini"]
         job = {

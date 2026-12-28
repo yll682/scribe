@@ -52,6 +52,7 @@ SERVER = os.environ.get("SCRIBE_SERVER", "http://127.0.0.1:8787").rstrip("/")
 TOKEN = os.environ.get("SCRIBE_WORKER_TOKEN", "")
 POLL_SECONDS = float(os.environ.get("SCRIBE_POLL_SECONDS", "5"))
 WORKER_ID = os.environ.get("SCRIBE_WORKER_ID") or f"{socket.gethostname()}-{os.getpid()}"
+WORKER_VERSION = "1.3"
 SPOOL_DIR = Path(os.environ.get("SCRIBE_SPOOL")
                  or Path(os.environ.get("SCRIBE_WORK_TMP") or tempfile.gettempdir()) / "scribe-spool")
 
@@ -182,7 +183,7 @@ def stop_job_log():
 
 def _req(method, path, data=None, headers=None, timeout=120):
     url = SERVER + path
-    h = {"X-Worker-Token": TOKEN, "X-Worker-Id": WORKER_ID}
+    h = {"X-Worker-Token": TOKEN, "X-Worker-Id": WORKER_ID, "X-Worker-Version": WORKER_VERSION}
     h.update(headers or {})
     req = urllib.request.Request(url, data=data, method=method, headers=h)
     try:
@@ -792,7 +793,7 @@ def main():
     if args.local:
         return run_local(Path(args.local).expanduser(), args.title)
 
-    log(f"worker 启动，服务器 {SERVER}，id={WORKER_ID}")
+    log(f"worker 启动，服务器 {SERVER}，id={WORKER_ID}，版本 {WORKER_VERSION}")
     flush_spool()
     while True:
         try:

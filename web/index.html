@@ -224,6 +224,7 @@ function enterApp() {
     if (document.hidden) return;
     refreshJobs(true);
     if (state.current) { refreshCurrent(true); fetchLogs(false); }
+    if (state.current && !state.logs.length) renderLogs();
   }, 3000);
 }
 
@@ -486,7 +487,24 @@ function renderLogs() {
   if (!box) return;
   if (!state.logs.length) {
     box.innerHTML = '';
-    box.appendChild(el('div', 'text-body-secondary small', '暂无日志'));
+    const j = state.current;
+    let hint = '暂无日志';
+    if (j) {
+      const waited = Math.max(0, Math.round(Date.now() / 1000 - j.created_at));
+      const mins = Math.floor(waited / 60), secs = waited % 60;
+      if (j.status === 'uploaded') {
+        hint = '任务已上传，等待 worker 领取（已等待 ' + mins + ' 分 ' + secs + ' 秒）。'
+          + '如果一直没人领：确认 worker 在运行、worker token 与设置页一致。';
+      } else if (j.status === 'transcribing') {
+        hint = 'worker 已领取任务（' + (j.worker_id || '未知') + '），但还没上报日志。'
+          + '可能是 worker 版本较旧，重启 worker 即可看到详细日志。';
+      } else if (j.status === 'cancelled') {
+        hint = '任务已取消。';
+      } else if (j.status === 'failed') {
+        hint = '任务失败，没有更多日志。';
+      }
+    }
+    box.appendChild(el('div', 'text-body-secondary small', hint));
     return;
   }
   const stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;

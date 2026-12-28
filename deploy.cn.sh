@@ -105,7 +105,23 @@ do_install() {
         setup_env
     fi
     setup_systemd
+    restart_worker_if_installed
     print_done
+}
+
+# worker 装了的话跟着一起重启，否则它会一直跑旧代码（新功能不生效）
+restart_worker_if_installed() {
+    if systemctl is-enabled --quiet "$WORKER_SERVICE" 2>/dev/null; then
+        info "重启 worker（跟着更新代码）..."
+        systemctl restart "$WORKER_SERVICE"
+        sleep 1
+        if systemctl is-active --quiet "$WORKER_SERVICE"; then
+            ok "worker 已重启"
+        else
+            warn "worker 重启失败，日志见下"
+            journalctl -u "$WORKER_SERVICE" -n 10 --no-pager || true
+        fi
+    fi
 }
 
 # ─────────────────────────────────────────────────────────────
@@ -118,6 +134,7 @@ do_restart() {
 
     info "重启服务..."
     systemctl restart "$SERVICE_NAME"
+    restart_worker_if_installed
     sleep 2
 
     if systemctl is-active --quiet "$SERVICE_NAME"; then
