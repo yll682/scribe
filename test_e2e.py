@@ -151,6 +151,18 @@ def main():
         print("worker 输出:\n" + out.stdout + out.stderr)
         assert out.returncode == 0, out.returncode
 
+        # 5b. 实时日志：worker 应该把过程日志推上来了
+        code, body, _ = req("GET", f"/api/jobs/{jid}/logs", headers=H)
+        logs = json.loads(body)["logs"]
+        msgs = [l["msg"] for l in logs]
+        print("日志条数:", len(logs), "| 示例:", msgs[:4])
+        assert len(logs) >= 3, logs
+        assert any("下载" in m for m in msgs), msgs
+        assert any("转写" in m for m in msgs), msgs
+        # 增量拉取：after 之后只返回新条目
+        code, body, _ = req("GET", f"/api/jobs/{jid}/logs?after={logs[-1]['id']}", headers=H)
+        assert json.loads(body)["logs"] == [], "after 之后不该有新日志"
+
         # 6. 检查结果
         code, body, _ = req("GET", f"/api/jobs/{jid}", headers=H)
         job = json.loads(body)

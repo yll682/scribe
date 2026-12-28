@@ -87,6 +87,12 @@
   #login{padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}
   #toasts{padding-bottom:max(1rem, env(safe-area-inset-bottom)) !important}
 
+  /* 实时日志面板 */
+  .logbox{max-height:260px;overflow:auto;padding:.5rem .75rem;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.6}
+  .logline{display:flex;gap:.5rem;white-space:pre-wrap;word-break:break-word}
+  .logtime{color:var(--bs-secondary-color);flex:0 0 auto}
+  .logmsg{min-width:0}
+
   /* Worker Token 是长串，用等宽小字避免输入框内部横向滚动 */
   .form-control.font-monospace{font-size:.7rem}
 </style>
@@ -165,7 +171,7 @@ function setLabel(btn, text) {
   const s = btn.querySelector('span');
   if (s) s.textContent = text; else btn.textContent = text;
 }
-let state = { jobs: [], current: null, settings: null, timer: null };
+let state = { jobs: [], current: null, settings: null, timer: null, logs: [], logAfter: 0, logJob: null };
 
 function toast(msg, kind) {
   const box = $('#toasts');
@@ -216,7 +222,7 @@ function enterApp() {
   state.timer = setInterval(() => {
     if (document.hidden) return;
     refreshJobs(true);
-    if (state.current) refreshCurrent(true);
+    if (state.current) { refreshCurrent(true); fetchLogs(false); }
   }, 3000);
 }
 
@@ -431,10 +437,12 @@ async function openJob(id) {
   try {
     state.current = await api('/api/jobs/' + id);
     state.view = 'job';
+    state.logs = []; state.logAfter = 0; state.logJob = id;
     renderJobs();
     renderJob();
     $('#btnHome').classList.remove('hidden');
     closeDrawer();
+    fetchLogs(true);
   } catch (e) { toast(e.message, 'err'); }
 }
 
@@ -447,6 +455,68 @@ async function refreshCurrent(quiet) {
     state.current = j;
     if (changed) { renderJobs(); renderJob(); }
   } catch (e) { if (!quiet) toast(e.message, 'err'); }
+}
+
+/* ---------------- 实时日志 ---------------- */
+async function fetchLogs(reset) {
+  const j = state.current;
+  if (!j) return;
+  if (reset) { state.logs = []; state.logAfter = 0; state.logJob = j.id; }
+  if (state.logJob !== j.id) { state.logs = []; state.logAfter = 0; state.logJob = j.id; }
+  try {
+    const d = await api('/api/jobs/' + j.id + '/logs?after=' + state.logAfter);
+    if (d.logs && d.logs.length) {
+      state.logs = state.logs.concat(d.logs).slice(-500);
+      state.logAfter = d.logs[d.logs.length - 1].id;
+      renderLogs();
+    }
+  } catch (e) { /* 日志拉不到不影响主流程 */ }
+}
+
+function fmtClock(ts) {
+  const d = new Date(ts * 1000);
+  const pad = n => String(n).padStart(2, '0');
+  return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+}
+
+function renderLogs() {
+  const box = document.getElementById('logbox');
+  if (!box) return;
+  if (!state.logs.length) {
+    box.innerHTML = '';
+    box.appendChild(el('div', 'text-body-secondary small', '暂无日志'));
+    return;
+  }
+  const stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
+  box.innerHTML = '';
+  for (const l of state.logs) {
+    const line = el('div', 'logline');
+    line.appendChild(el('span', 'logtime', fmtClock(l.ts)));
+    line.appendChild(el('span', 'logmsg', l.msg));
+    box.appendChild(line);
+  }
+  if (stick) box.scrollTop = box.scrollHeight;
+}
+
+function logCard() {
+  const card = el('div', 'card mb-3');
+  const h = el('div', 'card-header d-flex align-items-center gap-2');
+  h.appendChild(el('span', 'flex-grow-1', '实时日志'));
+  const copy = el('button', 'btn btn-sm btn-outline-secondary');
+  copy.appendChild(icon('copy'));
+  copy.appendChild(el('span', '', '复制'));
+  copy.onclick = () => {
+    const text = state.logs.map(l => fmtClock(l.ts) + ' ' + l.msg).join('\n');
+    navigator.clipboard.writeText(text); toast('已复制日志', 'ok');
+  };
+  h.appendChild(copy);
+  card.appendChild(h);
+  const body = el('div', 'card-body p-0');
+  const box = el('div', 'logbox');
+  box.id = 'logbox';
+  body.appendChild(box);
+  card.appendChild(body);
+  return card;
 }
 
 function renderJob() {
@@ -477,6 +547,9 @@ function renderJob() {
     card.appendChild(b);
     c.appendChild(card);
   }
+
+  // 实时日志：始终显示（没有日志时显示「暂无日志」）
+  c.appendChild(logCard());
 
   if (j.status === 'uploaded') {
     c.appendChild(el('div', 'empty text-center text-body-secondary my-5', '等待 worker 领取任务…（worker 需要在能访问 Google 的机器上运行）'));
@@ -521,6 +594,7 @@ function renderJob() {
     card.appendChild(body);
     c.appendChild(card);
   }
+  renderLogs();
   icons();
 }
 

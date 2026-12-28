@@ -56,8 +56,88 @@ SPOOL_DIR = Path(os.environ.get("SCRIBE_SPOOL")
                  or Path(os.environ.get("SCRIBE_WORK_TMP") or tempfile.gettempdir()) / "scribe-spool")
 
 
+# ---------------------------------------------------------------- 实时日志
+# log() 除了打到 stdout，还会把当前任务的日志缓存起来，由后台线程推给服务器，
+# 网页上就能实时看到「下载中 / 第 2/5 段上传 / 重试第 1 次 / 仍在转写（已用 3 分钟）」。
+_log_lock = threading.Lock()
+_log_state = {"jid": None, "buf": [], "thread": None, "last_push": 0.0, "started": 0.0}
+
+
 def log(msg):
     print(f"{time.strftime('%H:%M:%S')} {msg}", flush=True)
+    with _log_lock:
+        jid = _log_state["jid"]
+        if not jid:
+            return
+        text = msg
+        prefix = f"[{jid}] "
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+        _log_state["buf"].append({"ts": time.time(), "msg": text})
+
+
+def _push_logs(jid, batch):
+    if not batch:
+        return True
+    try:
+        _req("POST", f"/api/worker/{jid}/log",
+             data=json.dumps({"entries": batch}).encode("utf-8"),
+             headers={"Content-Type": "application/json"}, timeout=20)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _log_flusher():
+    """每 1.5 秒把缓冲的日志推给服务器；长时间没日志时补一条「仍在转写」。"""
+    while True:
+        time.sleep(1.5)
+        with _log_lock:
+            jid = _log_state["jid"]
+            if not jid:
+                continue
+            batch = _log_state["buf"]
+            _log_state["buf"] = []
+            idle = time.time() - _log_state["last_push"]
+            started = _log_state["started"]
+        if batch:
+            ok = _push_logs(jid, batch)
+            if ok:
+                with _log_lock:
+                    _log_state["last_push"] = time.time()
+            else:
+                with _log_lock:
+                    if _log_state["jid"] == jid:
+                        _log_state["buf"] = (batch + _log_state["buf"])[-200:]
+            continue
+        if idle >= 30:
+            elapsed = int(time.time() - started)
+            _push_logs(jid, [{"ts": time.time(), "msg": f"仍在处理中…（已用时 {elapsed // 60} 分 {elapsed % 60} 秒）"}])
+            with _log_lock:
+                _log_state["last_push"] = time.time()
+
+
+def start_job_log(jid):
+    with _log_lock:
+        _log_state["jid"] = jid
+        _log_state["buf"] = []
+        _log_state["last_push"] = time.time()
+        _log_state["started"] = time.time()
+        if _log_state["thread"] is None:
+            t = threading.Thread(target=_log_flusher, daemon=True)
+            t.start()
+            _log_state["thread"] = t
+
+
+def stop_job_log():
+    """任务结束：把剩余日志推完再清空上下文。"""
+    with _log_lock:
+        jid = _log_state["jid"]
+        batch = _log_state["buf"]
+        _log_state["buf"] = []
+        _log_state["jid"] = None
+    if jid and batch:
+        _push_logs(jid, batch)
 
 
 def _req(method, path, data=None, headers=None, timeout=120):
@@ -136,12 +216,19 @@ def download_file(job, dest_dir, attempts=8):
                     # 服务器不支持 Range，只能重下
                     have = 0
                 mode = "ab" if (have and status == 206) else "wb"
+                total = job.get("size") or 0
+                next_mark = 0.25
                 with open(dest, mode) as f:
                     while True:
                         chunk = resp.read(1024 * 256)
                         if not chunk:
                             break
                         f.write(chunk)
+                        if total:
+                            done = f.tell()
+                            if done / total >= next_mark:
+                                log(f"[{job['id']}] 下载 {done * 100 // total}%（{done // 1024} / {total // 1024} KB）")
+                                next_mark += 0.25
             total = job.get("size") or 0
             got = dest.stat().st_size
             if total and got < total:
@@ -444,6 +531,7 @@ def transcribe_file(path, mime, gemini, work_dir):
     metas = []
     seen_speakers = set()
     prev_tail = ""
+    t_start = time.time()
     for i, part in enumerate(parts):
         part_mime = mime if part == path else "audio/mp4"
         offset = segments[i][0] if i < len(segments) else 0.0
@@ -456,6 +544,7 @@ def transcribe_file(path, mime, gemini, work_dir):
         metas.append(meta)
         seen_speakers.update(speakers_in(text))
         prev_tail = text[-context_chars:] if context_chars > 0 else ""
+        log(f"  片段 {i + 1}/{len(parts)} 完成（{len(text)} 字，累计 {time.time() - t_start:.0f}s）")
     used_style = (metas[-1].get("style") if metas else style) or style
     return join_chunks(texts), {
         "style": used_style,
@@ -524,6 +613,7 @@ def handle_job(job, gemini, lease_seconds=300):
     # 心跳间隔取租约的 1/3，保证租约不会因为心跳太慢而过期
     hb = Heartbeat(jid, interval=max(5.0, min(60.0, float(lease_seconds) / 3)))
     hb.start()
+    start_job_log(jid)
     try:
         log(f"[{jid}] 下载 {job.get('filename')} ({job.get('size')} bytes)")
         path = download_file(job, work_dir)
@@ -551,6 +641,7 @@ def handle_job(job, gemini, lease_seconds=300):
         except Exception as e2:  # noqa: BLE001
             log(f"[{jid}] 上报失败也失败了：{e2}")
     finally:
+        stop_job_log()
         hb.stop()
         shutil.rmtree(work_dir, ignore_errors=True)
 

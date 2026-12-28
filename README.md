@@ -207,6 +207,9 @@ Zenmux、OpenRouter、Kouri Ai 这三家都同时支持 O/A/G 三种格式，所
 - **浅色模式**：默认跟随系统 `prefers-color-scheme`，侧栏底部 `◐` 按钮可手动切换并记住选择。
 - **首页**：打开就是上传区（点击或拖拽）、粘贴文字稿入口和最近任务列表，不用先点侧栏；
   点任务进详情，左上角 `←` 返回首页。
+- **实时日志**：任务详情页有「实时日志」面板，worker 每 1.5 秒把过程日志推给服务器
+  （下载进度、切分结果、第几段、每次重试、每段用时），网页每 3 秒增量拉取；
+  30 秒没有新日志时 worker 会补一条「仍在处理中…（已用时 X 分 Y 秒）」，不会再出现「转写中但什么都不知道」。
 - **文件清理**：转写成功后默认删除服务器上的原始文件（设置里可关）。任务超过 `keep_days` 天整体清理。
 - **总结**：转写完成后自动触发（可关）；也可以随时点「总结」重跑，或在任务上临时换格式/模型。
 - **粘贴文字稿**：没有音频也能用——直接贴文字稿，走同一套总结流程。
@@ -229,6 +232,8 @@ Zenmux、OpenRouter、Kouri Ai 这三家都同时支持 O/A/G 三种格式，所
 | GET/POST | `/api/settings` | 读/写配置 |
 | GET | `/api/worker/next` | worker 领任务（`X-Worker-Token`） |
 | GET | `/api/worker/file/<id>` | worker 下载原文件 |
+| GET | `/api/jobs/<id>/logs?after=<id>` | 任务实时日志（增量拉取） |
+| POST | `/api/worker/<id>/log` | worker 推日志条目 |
 | POST | `/api/worker/<id>/heartbeat` | worker 续租（转写期间定期调用） |
 | POST | `/api/worker/<id>/result` | worker 交文字稿 |
 | POST | `/api/worker/<id>/fail` | worker 报失败 |

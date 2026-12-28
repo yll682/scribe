@@ -133,6 +133,14 @@ def init_db():
                 token TEXT PRIMARY KEY,
                 created_at REAL NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS job_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id TEXT NOT NULL,
+                ts REAL NOT NULL,
+                level TEXT DEFAULT 'info',
+                msg TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_job_logs_job ON job_logs(job_id, id);
             """
         )
         c.commit()
@@ -227,6 +235,7 @@ def job_row_to_dict(row, with_text=True):
         "lease_expired": bool(row["status"] == "transcribing" and (row["lease_until"] or 0) < time.time()),
         "has_transcript": bool(row["transcript"]),
         "has_summary": bool(row["summary"]),
+        "last_log_at": last_log_ts(row["id"]),
     }
     if with_text:
         d["transcript"] = row["transcript"] or ""
@@ -261,6 +270,45 @@ def update_job(jid, **fields):
         db().commit()
 
 
+def add_logs(jid, entries):
+    """worker 推来的日志条目：[{ts, msg, level?}]，最多保留最近 2000 条。"""
+    if not entries:
+        return 0
+    now = time.time()
+    rows = []
+    for e in entries[:200]:
+        if not isinstance(e, dict):
+            continue
+        msg = str(e.get("msg") or "").strip()
+        if not msg:
+            continue
+        rows.append((jid, float(e.get("ts") or now), str(e.get("level") or "info")[:16], msg[:2000]))
+    if not rows:
+        return 0
+    with _lock:
+        db().executemany("INSERT INTO job_logs(job_id,ts,level,msg) VALUES(?,?,?,?)", rows)
+        db().execute(
+            "DELETE FROM job_logs WHERE job_id=? AND id NOT IN "
+            "(SELECT id FROM job_logs WHERE job_id=? ORDER BY id DESC LIMIT 2000)",
+            (jid, jid),
+        )
+        db().commit()
+    return len(rows)
+
+
+def get_logs(jid, after=0, limit=500):
+    rows = db().execute(
+        "SELECT id, ts, level, msg FROM job_logs WHERE job_id=? AND id>? ORDER BY id LIMIT ?",
+        (jid, int(after or 0), int(limit)),
+    ).fetchall()
+    return [{"id": r["id"], "ts": r["ts"], "level": r["level"], "msg": r["msg"]} for r in rows]
+
+
+def last_log_ts(jid):
+    row = db().execute("SELECT MAX(ts) AS t FROM job_logs WHERE job_id=?", (jid,)).fetchone()
+    return row["t"] if row and row["t"] else None
+
+
 def delete_job(jid):
     row = get_job(jid)
     if not row:
@@ -272,6 +320,7 @@ def delete_job(jid):
             pass
     with _lock:
         db().execute("DELETE FROM jobs WHERE id=?", (jid,))
+        db().execute("DELETE FROM job_logs WHERE job_id=?", (jid,))
         db().commit()
     return True
 
@@ -555,6 +604,15 @@ class Handler(BaseHTTPRequestHandler):
             if not self._require_auth():
                 return
             return self._serve_job_file(m.group(1), download="dl" in qs)
+        m = re.fullmatch(r"/api/jobs/([0-9a-f]+)/logs", path)
+        if m:
+            if not self._require_auth():
+                return
+            jid = m.group(1)
+            if not get_job(jid):
+                return self._send(404, {"error": "任务不存在"})
+            after = int((qs.get("after") or ["0"])[0] or 0)
+            return self._send(200, {"logs": get_logs(jid, after)})
         m = re.fullmatch(r"/api/jobs/([0-9a-f]+)/export", path)
         if m:
             if not self._require_auth():
@@ -697,6 +755,16 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=maybe_auto_summarize, args=(jid,), daemon=True).start()
             return self._send(200, {"id": jid})
 
+        m = re.fullmatch(r"/api/worker/([0-9a-f]+)/log", path)
+        if m:
+            if not self._worker_authed():
+                return self._send(401, {"error": "worker token 无效"})
+            jid = m.group(1)
+            if not get_job(jid):
+                return self._send(404, {"error": "任务不存在"})
+            body = self._json_body()
+            n = add_logs(jid, body.get("entries") or [])
+            return self._send(200, {"ok": True, "added": n})
         m = re.fullmatch(r"/api/worker/([0-9a-f]+)/heartbeat", path)
         if m:
             if not self._worker_authed():
