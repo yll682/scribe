@@ -404,16 +404,27 @@ def cut_segments(path, segments, out_dir):
 
 
 def to_mp3(path, out_path):
-    """转成 mp3（OpenAI 兼容的 input_audio 只接受 mp3/wav 等格式）。"""
+    """转成 mp3（各家网关对 m4a/aac/ogg 的 mime 支持不一致，mp3 最稳）。
+
+    已经是 mp3 且能解码的也重编码一次（统一采样率/码率，体积可控）。
+    转不了（没有 ffmpeg、或文件本身不是可解码音频）就原样返回，让上层按原格式发。
+    """
     if not shutil.which("ffmpeg"):
         return path
     if Path(out_path) == Path(path):
         out_path = Path(path).with_name(Path(path).stem + ".conv.mp3")
-    subprocess.run(
-        ["ffmpeg", "-y", "-v", "error", "-i", str(path), "-vn",
-         "-c:a", "libmp3lame", "-b:a", "64k", str(out_path)],
-        check=True, timeout=3600,
-    )
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-i", str(path), "-vn",
+             "-c:a", "libmp3lame", "-b:a", "64k", str(out_path)],
+            check=True, timeout=3600, capture_output=True,
+        )
+    except Exception:  # noqa: BLE001
+        try:
+            Path(out_path).unlink()
+        except OSError:
+            pass
+        return path
     return out_path
 
 
@@ -435,18 +446,32 @@ def resolve_style(gemini):
     return "gemini-inline"
 
 
+# 各网关对「本地音频」最靠谱的协议顺序（来自各家文档）：
+#   Zenmux：Anthropic 协议的音频必须用 gs:// 链接（base64 会被丢），本地文件官方建议走 Vertex AI；
+#   OpenRouter：chat/completions 的 input_audio 支持 mp3/wav 等格式；
+#   Kouri Ai：OpenAI 兼容为主。
+_GATEWAY_STYLE_ORDER = {
+    "zenmux.ai": ["gemini-inline", "openai", "anthropic", "gemini"],
+    "openrouter.ai": ["openai", "anthropic", "gemini-inline", "gemini"],
+    "kourichat.com": ["openai", "gemini-inline", "anthropic", "gemini"],
+}
+
+
 def style_candidates(gemini):
     """自动模式下按优先级排好的候选方式；显式指定则只用那一种。
 
-    三家网关（Zenmux / OpenRouter / Kouri Ai）都同时支持 O/A/G 三种格式，
-    所以自动模式在首选方式失败时会依次换其他格式重试。
+    已知网关按各家文档给的顺序排（Zenmux 先走 Vertex AI 内联），
+    其他地址按 URL 猜首选，失败时依次换其他格式重试。
     """
     style = (gemini.get("api_style") or "auto").lower()
     first = resolve_style(gemini)
     if style != "auto":
         return [first]
-    order = [first] + [x for x in ("openai", "gemini-inline", "anthropic", "gemini") if x != first]
-    return order
+    base = (gemini.get("base_url") or "").rstrip("/")
+    for host, order in _GATEWAY_STYLE_ORDER.items():
+        if host in base:
+            return list(order)
+    return [first] + [x for x in ("openai", "gemini-inline", "anthropic", "gemini") if x != first]
 
 
 SPEAKER_RE = re.compile(r"说话人\s*(\d+)")
@@ -532,6 +557,9 @@ def transcribe_part(part, part_mime, gemini, api_key, base, model, prompt,
         try:
             if idx > 0:
                 log(f"  改用 {st} 方式重试…")
+            ep = providers.endpoint_for(st, style_base(st, base), model)
+            if ep:
+                log(f"  {st} → {ep}")
             text, meta = _transcribe_part_once(part, part_mime, api_key, base, model, prompt,
                                                st, max_inline_mb, chunk_seconds, log)
             meta = dict(meta or {})
@@ -541,7 +569,7 @@ def transcribe_part(part, part_mime, gemini, api_key, base, model, prompt,
             last_err = e
             # 只有「这个端点不认这种格式」才换格式；网络/限流类错误直接抛给上层重试
             if not e.retryable and e.status in (400, 404, 405, 415, 422, 501):
-                log(f"  {st} 方式不被接受（{e.status}），换下一种")
+                log(f"  {st} 方式不被接受（{e.status}）：{str(e)[:300]}")
                 continue
             raise
     raise last_err
@@ -550,25 +578,26 @@ def transcribe_part(part, part_mime, gemini, api_key, base, model, prompt,
 def _transcribe_part_once(part, part_mime, api_key, base, model, prompt,
                           style, max_inline_mb, chunk_seconds, log):
     base = style_base(style, base)
+    # 所有接口都先把音频统一成 mp3：各家网关对 m4a/aac/ogg/video 的 mime 支持不一致，
+    # 而 mp3 是三家都明确支持的格式（deep-chat 也是只认 mp3/wav，其余按 mp3 处理）。
+    send_path = to_mp3(part, part.with_suffix(".mp3"))
+    send_mime, fmt = "audio/mpeg", "mp3"
+    if send_path != part:
+        log(f"  已转成 mp3（{send_path.stat().st_size // 1024} KB）")
+
     if style == "gemini":
-        info = providers.gemini_upload(str(part), part_mime, api_key,
-                                       display_name=f"{part.name}", base=base, log=log)
+        info = providers.gemini_upload(str(send_path), send_mime, api_key,
+                                       display_name=f"{send_path.name}", base=base, log=log)
         try:
             active = providers.gemini_wait_active(info["name"], api_key, base=base, log=log)
             uri = active.get("uri") or info.get("uri")
             log("  转写中…")
             return providers.gemini_transcribe(
-                uri, part_mime, api_key, prompt, model=model, base=base, log=log
+                uri, send_mime, api_key, prompt, model=model, base=base, log=log
             )
         finally:
             providers.gemini_delete(info["name"], api_key, base=base)
 
-    if style == "openai":
-        send_path = to_mp3(part, part.with_suffix(".mp3"))
-        send_mime, fmt = "audio/mpeg", "mp3"
-    else:
-        send_path = part
-        send_mime, fmt = part_mime, None
     size_mb = send_path.stat().st_size / 1048576
     if size_mb > max_inline_mb:
         raise RuntimeError(
@@ -600,6 +629,9 @@ def transcribe_file(path, mime, gemini, work_dir):
 
     style = resolve_style(gemini)
     log(f"  接口方式：{style}")
+    if base and ("zenmux.ai" in base or "openrouter.ai" in base) and "/" not in (model or ""):
+        log(f"  提示：{base.split('/')[2]} 的模型名通常要带厂商前缀（如 google/{model}），"
+            f"否则网关可能路由到不支持音频的模型")
     duration = probe_duration(path)
     chunk_seconds = int(gemini.get("chunk_seconds") or 1800)
     context_chars = int(gemini.get("context_chars") or 300)

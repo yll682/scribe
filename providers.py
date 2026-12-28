@@ -157,6 +157,65 @@ def _json(resp):
         raise ProviderError(f"返回不是 JSON: {raw[:500]!r}", retryable=True) from None
 
 
+# 400 里出现这些词，说明是「某个参数不被接受」，可以去掉该参数重试
+_PARAM_HINTS = ("max_tokens", "max_output_tokens", "max_completion_tokens", "maxoutputtokens",
+                "temperature", "stream", "top_p", "top_k", "thinkingconfig", "thinking_config")
+
+
+def _post_json_tokens(url, payload, headers=None, timeout=120, log=None):
+    """发请求；遇到「参数不被接受」的 400 时，去掉/调小该参数重试（最多 3 次）。
+
+    网关对可选参数的容忍度差别很大：max_tokens 超过模型上限、reasoning 模型不接受
+    temperature、某些网关不接受 stream=false 等，都会直接 400。
+    """
+    body = json.loads(json.dumps(payload))
+    for attempt in range(4):
+        try:
+            return _post_json(url, body, headers, timeout)
+        except ProviderError as e:
+            if e.status != 400 or attempt == 3:
+                raise
+            msg = str(e).lower()
+            changed = False
+            if "max_tokens" in msg or "max_output_tokens" in msg or "max_completion_tokens" in msg \
+                    or "maxoutputtokens" in msg:
+                if "max_tokens" in body and body["max_tokens"] > 8192:
+                    body["max_tokens"] = 8192
+                    changed = True
+                gc = body.get("generationConfig")
+                if isinstance(gc, dict) and gc.get("maxOutputTokens", 0) > 8192:
+                    gc["maxOutputTokens"] = 8192
+                    changed = True
+                if log and changed:
+                    log("  max_tokens 被拒（可能超过模型上限），降到 8192 重试")
+            if not changed and "temperature" in msg and "temperature" in body:
+                body.pop("temperature", None)
+                changed = True
+                if log:
+                    log("  temperature 被拒，去掉后重试")
+            if not changed and "stream" in msg and "stream" in body:
+                body.pop("stream", None)
+                changed = True
+                if log:
+                    log("  stream 被拒，去掉后重试")
+            if not changed:
+                # 兜底：去掉所有可选参数再试一次
+                for k in ("temperature", "stream", "top_p", "top_k"):
+                    if k in body:
+                        body.pop(k, None)
+                        changed = True
+                gc = body.get("generationConfig")
+                if isinstance(gc, dict):
+                    for k in ("temperature", "topP", "topK", "thinkingConfig"):
+                        if k in gc:
+                            gc.pop(k, None)
+                            changed = True
+                if log and changed:
+                    log("  请求被拒，去掉可选参数后重试")
+            if not changed:
+                raise
+
+
 def _post_json(url, payload, headers=None, timeout=120):
     h = {"Content-Type": "application/json"}
     h.update(headers or {})
@@ -374,7 +433,7 @@ def gemini_transcribe_inline(audio_b64, mime, api_key, prompt, model="gemini-2.5
         headers["Authorization"] = f"Bearer {api_key}"
 
     def attempt():
-        data = _post_json(url, payload, headers, timeout=timeout)
+        data = _post_json_tokens(url, payload, headers, timeout, log)
         cands = data.get("candidates") or []
         if not cands:
             raise ProviderError(f"Gemini 没有返回候选: {json.dumps(data.get('promptFeedback') or data)[:500]}",
@@ -392,6 +451,20 @@ def gemini_transcribe_inline(audio_b64, mime, api_key, prompt, model="gemini-2.5
         }
 
     return retry(attempt, attempts=5, base=3.0, label="Gemini 转写(inline)", log=log)
+
+
+def endpoint_for(style, base, model):
+    """返回该格式实际请求的 URL（只用于日志/排查）。"""
+    try:
+        if style == "openai":
+            return _openai_audio_url(base)
+        if style == "anthropic":
+            return _anthropic_url(base)
+        if style in ("gemini", "gemini-inline"):
+            return _gemini_url(base, model)
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
 
 
 # ---------------------------------------------------------------- Gemini 转写：OpenAI 兼容中转
@@ -430,7 +503,7 @@ def openai_audio_transcribe(base_url, api_key, model, prompt, audio_b64, audio_f
     headers = {"Authorization": f"Bearer {api_key}"}
 
     def attempt():
-        data = _post_json(url, payload, headers, timeout)
+        data = _post_json_tokens(url, payload, headers, timeout, log)
         choices = data.get("choices") or []
         if not choices:
             raise ProviderError(f"转写接口没有返回 choices: {json.dumps(data)[:500]}", retryable=True)
@@ -474,7 +547,7 @@ def anthropic_audio_transcribe(base_url, api_key, model, prompt, audio_b64, medi
     }
 
     def attempt():
-        data = _post_json(url, payload, headers, timeout)
+        data = _post_json_tokens(url, payload, headers, timeout, log)
         blocks = data.get("content") or []
         text = "".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
         if not text.strip():

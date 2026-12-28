@@ -230,8 +230,11 @@ def main():
         assert W.resolve_style({"base_url": "https://kouri.example.com", "api_style": "auto"}) == "gemini-inline"
         assert W.resolve_style({"base_url": "https://zenmux.ai/api/anthropic", "api_style": "auto"}) == "anthropic"
         assert W.resolve_style({"base_url": "https://openrouter.ai/api/v1/messages", "api_style": "auto"}) == "anthropic"
+        # Zenmux 的 Anthropic 音频只认 gs:// 链接，本地文件官方建议走 Vertex AI → 首选 gemini-inline
         cands = W.style_candidates({"base_url": "https://zenmux.ai/api/v1", "api_style": "auto"})
-        assert cands[0] == "openai" and set(cands) == {"openai", "gemini-inline", "anthropic", "gemini"}, cands
+        assert cands[0] == "gemini-inline" and set(cands) == {"openai", "gemini-inline", "anthropic", "gemini"}, cands
+        cands = W.style_candidates({"base_url": "https://openrouter.ai/api/v1", "api_style": "auto"})
+        assert cands[0] == "openai", cands
         assert W.style_candidates({"base_url": "https://zenmux.ai/api/v1", "api_style": "openai"}) == ["openai"]
         print("自动识别 OK")
 
