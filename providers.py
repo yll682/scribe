@@ -302,7 +302,7 @@ def _openai_audio_url(base_url):
 
 def openai_audio_transcribe(base_url, api_key, model, prompt, audio_b64, audio_format="mp3",
                             timeout=1800, max_tokens=65536, log=None):
-    """用 OpenAI 兼容的 chat/completions 接口转写音频（Zenmux / OpenRouter / Kouri Chat 等）。
+    """用 OpenAI 兼容的 chat/completions 接口转写音频（Zenmux / OpenRouter / Kouri Ai 等）。
 
     音频以 base64 内联在 input_audio 里。返回 (text, meta)。
     """
@@ -341,6 +341,44 @@ def openai_audio_transcribe(base_url, api_key, model, prompt, audio_b64, audio_f
         return text.strip(), meta
 
     return retry(attempt, attempts=5, base=3.0, label="转写(OpenAI 兼容)", log=log)
+
+
+def anthropic_audio_transcribe(base_url, api_key, model, prompt, audio_b64, media_type="audio/mpeg",
+                               timeout=1800, max_tokens=65536, log=None):
+    """用 Anthropic Messages 格式转写音频（Zenmux / OpenRouter / Kouri Ai 等网关）。
+
+    音频作为 content block：{"type":"audio","source":{"type":"base64","media_type":...,"data":...}}
+    """
+    url = _anthropic_url(base_url)
+    payload = {
+        "model": model,
+        "max_tokens": max_tokens,
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "audio", "source": {"type": "base64", "media_type": media_type, "data": audio_b64}},
+                {"type": "text", "text": prompt},
+            ],
+        }],
+    }
+    headers = {
+        "x-api-key": api_key,
+        "anthropic-version": "2023-06-01",
+    }
+
+    def attempt():
+        data = _post_json(url, payload, headers, timeout)
+        blocks = data.get("content") or []
+        text = "".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
+        if not text.strip():
+            raise ProviderError(f"Anthropic 兼容转写返回空内容: {json.dumps(data)[:500]}", retryable=True)
+        return text.strip(), {
+            "model": model,
+            "usage": data.get("usage"),
+            "stop_reason": data.get("stop_reason"),
+        }
+
+    return retry(attempt, attempts=5, base=3.0, label="转写(Anthropic 兼容)", log=log)
 
 
 # ---------------------------------------------------------------- 总结：OpenAI 兼容

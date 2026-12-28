@@ -275,8 +275,11 @@ def to_mp3(path, out_path):
     return out_path
 
 
+ALL_STYLES = ("gemini", "gemini-inline", "openai", "anthropic")
+
+
 def resolve_style(gemini):
-    """决定用哪种接口：gemini（官方 Files API）/ gemini-inline / openai（兼容 chat/completions）。"""
+    """决定用哪种接口：gemini（官方 Files API）/ gemini-inline / openai / anthropic。"""
     style = (gemini.get("api_style") or "auto").lower()
     base = (gemini.get("base_url") or "").rstrip("/")
     if style != "auto":
@@ -285,7 +288,23 @@ def resolve_style(gemini):
         return "gemini"
     if base.endswith("/chat/completions") or base.endswith("/v1"):
         return "openai"
+    if base.endswith("/messages") or "/anthropic" in base:
+        return "anthropic"
     return "gemini-inline"
+
+
+def style_candidates(gemini):
+    """自动模式下按优先级排好的候选方式；显式指定则只用那一种。
+
+    三家网关（Zenmux / OpenRouter / Kouri Ai）都同时支持 O/A/G 三种格式，
+    所以自动模式在首选方式失败时会依次换其他格式重试。
+    """
+    style = (gemini.get("api_style") or "auto").lower()
+    first = resolve_style(gemini)
+    if style != "auto":
+        return [first]
+    order = [first] + [x for x in ("openai", "gemini-inline", "anthropic", "gemini") if x != first]
+    return order
 
 
 SPEAKER_RE = re.compile(r"说话人\s*(\d+)")
@@ -326,6 +345,74 @@ def join_chunks(texts):
     return out
 
 
+def transcribe_part(part, part_mime, gemini, api_key, base, model, prompt,
+                    style, max_inline_mb, chunk_seconds, log):
+    """转写单个片段。自动模式下如果首选接口失败，会依次换其他格式重试。"""
+    candidates = style_candidates(gemini)
+    if style not in candidates:
+        candidates = [style] + candidates
+    last_err = None
+    for idx, st in enumerate(candidates):
+        try:
+            if idx > 0:
+                log(f"  改用 {st} 方式重试…")
+            text, meta = _transcribe_part_once(part, part_mime, api_key, base, model, prompt,
+                                               st, max_inline_mb, chunk_seconds, log)
+            meta = dict(meta or {})
+            meta["style"] = st
+            return text, meta
+        except providers.ProviderError as e:
+            last_err = e
+            # 只有「这个端点不认这种格式」才换格式；网络/限流类错误直接抛给上层重试
+            if not e.retryable and e.status in (400, 404, 405, 415, 422, 501):
+                log(f"  {st} 方式不被接受（{e.status}），换下一种")
+                continue
+            raise
+    raise last_err
+
+
+def _transcribe_part_once(part, part_mime, api_key, base, model, prompt,
+                          style, max_inline_mb, chunk_seconds, log):
+    if style == "gemini":
+        info = providers.gemini_upload(str(part), part_mime, api_key,
+                                       display_name=f"{part.name}", base=base, log=log)
+        try:
+            active = providers.gemini_wait_active(info["name"], api_key, base=base, log=log)
+            uri = active.get("uri") or info.get("uri")
+            log("  转写中…")
+            return providers.gemini_transcribe(
+                uri, part_mime, api_key, prompt, model=model, base=base, log=log
+            )
+        finally:
+            providers.gemini_delete(info["name"], api_key, base=base)
+
+    if style == "openai":
+        send_path = to_mp3(part, part.with_suffix(".mp3"))
+        send_mime, fmt = "audio/mpeg", "mp3"
+    else:
+        send_path = part
+        send_mime, fmt = part_mime, None
+    size_mb = send_path.stat().st_size / 1048576
+    if size_mb > max_inline_mb:
+        raise RuntimeError(
+            f"片段有 {size_mb:.1f} MB，超过内联上限 {max_inline_mb:.0f} MB；"
+            f"请把「长音频分段长度」调小（当前 {chunk_seconds} 秒）"
+        )
+    b64 = base64.b64encode(send_path.read_bytes()).decode("ascii")
+    log(f"  转写中（内联 {size_mb:.1f} MB）…")
+    if style == "openai":
+        return providers.openai_audio_transcribe(
+            base, api_key, model, prompt, b64, audio_format=fmt, log=log
+        )
+    if style == "anthropic":
+        return providers.anthropic_audio_transcribe(
+            base, api_key, model, prompt, b64, media_type=send_mime, log=log
+        )
+    return providers.gemini_transcribe_inline(
+        b64, send_mime, api_key, prompt, model=model, base=base, log=log
+    )
+
+
 def transcribe_file(path, mime, gemini, work_dir):
     api_key = os.environ.get("GEMINI_API_KEY") or gemini.get("api_key") or ""
     if not api_key:
@@ -363,58 +450,15 @@ def transcribe_file(path, mime, gemini, work_dir):
         chunk_prompt = build_chunk_prompt(prompt, i, len(parts), prev_tail,
                                           sorted(seen_speakers), offset)
         log(f"  片段 {i + 1}/{len(parts)} 处理中（{part.stat().st_size // 1024} KB）")
-        if style == "gemini":
-            try:
-                info = providers.gemini_upload(str(part), part_mime, api_key,
-                                               display_name=f"{path.name}-{i}", base=base, log=log)
-            except providers.ProviderError as e:
-                # 第三方端点可能没有 Files API：自动退回内联方式
-                if e.status in (400, 404, 405, 501):
-                    log(f"  该端点不支持 Files API（{e.status}），改用内联方式")
-                    style = "gemini-inline"
-                    info = None
-                else:
-                    raise
-            if info is not None:
-                try:
-                    active = providers.gemini_wait_active(info["name"], api_key, base=base, log=log)
-                    uri = active.get("uri") or info.get("uri")
-                    log(f"  片段 {i + 1}/{len(parts)} 转写中…")
-                    text, meta = providers.gemini_transcribe(
-                        uri, part_mime, api_key, chunk_prompt, model=model, base=base, log=log
-                    )
-                finally:
-                    providers.gemini_delete(info["name"], api_key, base=base)
-        if style != "gemini":
-            # 第三方平台：把音频内联进请求体（base64），没有 Files API 依赖
-            if style == "openai":
-                send_path = to_mp3(part, part.with_suffix(".mp3"))
-                send_mime, fmt = "audio/mpeg", "mp3"
-            else:
-                send_path = part
-                send_mime, fmt = part_mime, None
-            size_mb = send_path.stat().st_size / 1048576
-            if size_mb > max_inline_mb:
-                raise RuntimeError(
-                    f"片段 {i + 1} 有 {size_mb:.1f} MB，超过内联上限 {max_inline_mb:.0f} MB；"
-                    f"请把「长音频分段长度」调小（当前 {chunk_seconds} 秒）"
-                )
-            b64 = base64.b64encode(send_path.read_bytes()).decode("ascii")
-            log(f"  片段 {i + 1}/{len(parts)} 转写中（内联 {size_mb:.1f} MB）…")
-            if style == "openai":
-                text, meta = providers.openai_audio_transcribe(
-                    base, api_key, model, chunk_prompt, b64, audio_format=fmt, log=log
-                )
-            else:
-                text, meta = providers.gemini_transcribe_inline(
-                    b64, send_mime, api_key, chunk_prompt, model=model, base=base, log=log
-                )
+        text, meta = transcribe_part(part, part_mime, gemini, api_key, base, model,
+                                     chunk_prompt, style, max_inline_mb, chunk_seconds, log)
         texts.append(text)
         metas.append(meta)
         seen_speakers.update(speakers_in(text))
         prev_tail = text[-context_chars:] if context_chars > 0 else ""
+    used_style = (metas[-1].get("style") if metas else style) or style
     return join_chunks(texts), {
-        "style": style,
+        "style": used_style,
         "parts": len(parts),
         "duration": duration,
         "segments": [[round(a, 1), round(b, 1)] for a, b in segments],

@@ -10,6 +10,7 @@ sys.path.insert(0, str(REPO))
 MOCK_PORT, SRV_PORT = 8794, 8795
 BASE, MOCK = f"http://127.0.0.1:{SRV_PORT}", f"http://127.0.0.1:{MOCK_PORT}"
 seen = []
+reject_openai = False
 
 
 class Mock(BaseHTTPRequestHandler):
@@ -32,7 +33,19 @@ class Mock(BaseHTTPRequestHandler):
         body = json.loads(raw) if raw else {}
         seen.append((self.path, body))
 
+        if self.path.endswith("/messages"):
+            content = body["messages"][0]["content"]
+            audio = [c for c in content if c.get("type") == "audio"]
+            assert audio, [c.get("type") for c in content]
+            src = audio[0]["source"]
+            assert src["type"] == "base64" and src["media_type"].startswith("audio/"), src
+            assert len(src["data"]) > 100
+            return self._send(200, {"content": [{"type": "text", "text": "说话人1：Anthropic 兼容转写成功。"}],
+                                    "stop_reason": "end_turn", "usage": {"input_tokens": 10}})
+
         if self.path.endswith("/chat/completions"):
+            if reject_openai:
+                return self._send(400, {"error": "input_audio not supported"})
             content = body["messages"][0]["content"]
             kinds = [c.get("type") for c in content]
             assert "input_audio" in kinds, kinds
@@ -135,6 +148,42 @@ def main():
         assert job["transcript_meta"]["style"] == "gemini-inline"
         print("Gemini 内联方式 OK")
 
+        # ---- 2b) Anthropic 兼容
+        seen.clear()
+        req("POST", f"/api/jobs/{jid}/retry", headers=H)
+        cfg["gemini"]["base_url"] = MOCK + "/anthropic"
+        cfg["gemini"]["api_style"] = "auto"
+        req("POST", "/api/settings", json.dumps(cfg).encode(), {**H, "Content-Type": "application/json"})
+        out = subprocess.run([sys.executable, str(REPO / "worker.py"), "--once"], env=wenv,
+                             capture_output=True, text=True, timeout=180)
+        print(out.stdout[-600:] + out.stderr[-200:])
+        assert out.returncode == 0
+        code, body, _ = req("GET", f"/api/jobs/{jid}", headers=H)
+        job = json.loads(body)
+        assert job["status"] == "transcribed", job
+        assert "Anthropic 兼容转写成功" in job["transcript"], job["transcript"]
+        assert job["transcript_meta"]["style"] == "anthropic"
+        print("Anthropic 兼容方式 OK")
+
+        # ---- 2c) 自动回退：首选 openai 返回 400，自动换 gemini-inline
+        seen.clear()
+        req("POST", f"/api/jobs/{jid}/retry", headers=H)
+        cfg["gemini"]["base_url"] = MOCK + "/v1"
+        cfg["gemini"]["api_style"] = "auto"
+        req("POST", "/api/settings", json.dumps(cfg).encode(), {**H, "Content-Type": "application/json"})
+        # 让 mock 对 chat/completions 返回 400
+        globals()["reject_openai"] = True
+        out = subprocess.run([sys.executable, str(REPO / "worker.py"), "--once"], env=wenv,
+                             capture_output=True, text=True, timeout=180)
+        print(out.stdout[-700:] + out.stderr[-200:])
+        assert out.returncode == 0
+        code, body, _ = req("GET", f"/api/jobs/{jid}", headers=H)
+        job = json.loads(body)
+        assert job["status"] == "transcribed", job
+        assert job["transcript_meta"]["style"] in ("gemini-inline", "anthropic", "gemini"), job["transcript_meta"]
+        print("格式自动回退 OK →", job["transcript_meta"]["style"])
+        globals()["reject_openai"] = False
+
         # ---- 3) 自动识别：第三方地址 + 非 /v1 结尾 → gemini-inline
         import importlib
         sys.path.insert(0, str(REPO))
@@ -144,6 +193,11 @@ def main():
         assert W.resolve_style({"base_url": "https://zenmux.ai/api/v1", "api_style": "auto"}) == "openai"
         assert W.resolve_style({"base_url": "https://openrouter.ai/api/v1", "api_style": "auto"}) == "openai"
         assert W.resolve_style({"base_url": "https://kouri.example.com", "api_style": "auto"}) == "gemini-inline"
+        assert W.resolve_style({"base_url": "https://zenmux.ai/api/anthropic", "api_style": "auto"}) == "anthropic"
+        assert W.resolve_style({"base_url": "https://openrouter.ai/api/v1/messages", "api_style": "auto"}) == "anthropic"
+        cands = W.style_candidates({"base_url": "https://zenmux.ai/api/v1", "api_style": "auto"})
+        assert cands[0] == "openai" and set(cands) == {"openai", "gemini-inline", "anthropic", "gemini"}, cands
+        assert W.style_candidates({"base_url": "https://zenmux.ai/api/v1", "api_style": "openai"}) == ["openai"]
         print("自动识别 OK")
 
         print("\n全部通过 ✅")

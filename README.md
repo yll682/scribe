@@ -161,15 +161,19 @@ python3 test_resilience.py # 链路抖动：重试、断点续传、租约回收
 
 ## 第三方 Gemini 兼容平台
 
-除了官方 Gemini，也可以填第三方平台（Zenmux、OpenRouter、Kouri Chat 等）的地址、Key 和模型名
+除了官方 Gemini，也可以填第三方平台（Zenmux、OpenRouter、Kouri Ai 等）的地址、Key 和模型名
 （例如 `gemini-3.8-flash`）。设置页「接口方式」有四种：
 
 | 方式 | 说明 |
 | --- | --- |
-| 自动 | 官方地址走 Files API；填了第三方地址时，`/v1` 或 `/chat/completions` 结尾走 OpenAI 兼容，其他走 Gemini 内联 |
+| 自动 | 官方地址走 Files API；第三方地址按 URL 猜一种格式（`/v1`→OpenAI，`/anthropic` 或 `/messages`→Anthropic，其他→Gemini 内联），失败时自动换其他格式重试 |
 | Gemini 原生 | 官方 Files API（上传 → 轮询 → generateContent） |
 | Gemini 内联 | 把音频 base64 塞进 `generateContent` 的 `inline_data`，不依赖 Files API |
 | OpenAI 兼容 | 把音频 base64 塞进 `chat/completions` 的 `input_audio`（先转成 mp3） |
+| Anthropic 兼容 | 把音频 base64 塞进 `messages` 的 `audio` content block |
+
+Zenmux、OpenRouter、Kouri Ai 这三家都同时支持 O/A/G 三种格式，所以「自动」模式下如果首选格式被拒
+（400/404/405/415/422/501），会依次换其他格式重试，不需要手动选。
 
 注意：
 

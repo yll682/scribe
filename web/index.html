@@ -646,7 +646,7 @@ function renderSettings() {
   styleWrap.appendChild(el('label', '', '接口方式'));
   const styleSeg = el('div', 'seg');
   let gStyle = g.api_style || 'auto';
-  const STYLES = [['auto', '自动'], ['gemini', 'Gemini 原生'], ['gemini-inline', 'Gemini 内联'], ['openai', 'OpenAI 兼容']];
+  const STYLES = [['auto', '自动'], ['gemini', 'Gemini 原生'], ['gemini-inline', 'Gemini 内联'], ['openai', 'OpenAI 兼容'], ['anthropic', 'Anthropic 兼容']];
   const styleBtns = STYLES.map(([val, label]) => {
     const b = el('button', gStyle === val ? 'on' : '', label);
     b.type = 'button';
@@ -656,7 +656,7 @@ function renderSettings() {
   });
   styleWrap.appendChild(styleSeg);
   styleWrap.appendChild(el('div', 'hint',
-    '自动：官方地址走 Files API；填了第三方地址（Zenmux / OpenRouter / Kouri Chat 等）自动改用内联或 OpenAI 兼容方式。'));
+    '自动：官方地址走 Files API；第三方地址（Zenmux / OpenRouter / Kouri Ai 等）按地址猜一种格式，失败时自动换其他格式（O/A/G）重试。'));
   b1.appendChild(styleWrap);
 
   const gInline = input('number', g.max_inline_mb);
