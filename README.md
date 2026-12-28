@@ -1,0 +1,145 @@
+# Scribe
+
+自用的音视频转写 + 总结平台。**网站和转写分开跑**，所以服务器可以很小，上传也不受网络环境影响。
+
+```
+浏览器 ──上传──▶ 网站（你的服务器）
+                  │  任务队列（SQLite）
+                  │  总结：OpenAI 兼容 / Anthropic 兼容接口
+                  ▼
+              worker（能正常访问 Gemini 的机器：你的电脑 / 另一台服务器）
+                  │  领任务 → 下载文件 → Gemini Files API → 转写
+                  └─▶ 文字稿写回网站 → 自动总结 → 删除服务器上的原始文件
+```
+
+为什么这么拆：
+
+- **上传稳定**：浏览器只跟你的服务器说话，上传走普通 HTTPS，不受外部网络波动影响。
+- **转写不占服务器**：Gemini 必须能连 Google，这件事交给 worker。worker 可以在任何能出网的机器上跑，包括你自己的电脑。
+- **服务器只存文字**：原始音视频在转写完成后立刻删掉（可关），服务器上长期只有几 KB 的文字稿。
+- **不想上传原文件也行**：`worker.py <本地文件>` 直接在本机转写，只把文字稿推给服务器。
+
+## 文件
+
+| 文件 | 作用 |
+| --- | --- |
+| `server.py` | 网站 + HTTP API + 任务队列（纯标准库，无第三方依赖） |
+| `worker.py` | 转写 worker：领任务、调 Gemini、交文字稿；也支持本地文件模式 |
+| `providers.py` | Gemini / OpenAI 兼容 / Anthropic 兼容 三个接口的实现 |
+| `web/index.html` | 单页前端（无构建步骤，原生 JS） |
+| `test_e2e.py` | 端到端冒烟测试（假 Gemini + 假总结接口，不花钱） |
+| `test_resilience.py` | 链路抖动测试：重试、断点续传、租约回收、spool 补推 |
+
+## 部署
+
+### 1. 服务器
+
+只需要 Python 3.9+，不用装任何包：
+
+```sh
+SCRIBE_PASSWORD='你的访问密码' \
+SCRIBE_DATA=/var/lib/scribe \
+python3 server.py --host 0.0.0.0 --port 8787
+```
+
+建议前面套一层 Caddy/Nginx 做 HTTPS。环境变量：
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `SCRIBE_PASSWORD` | 无（必填） | 登录密码 |
+| `SCRIBE_DATA` | `./data` | 数据目录（SQLite + 上传临时文件） |
+| `SCRIBE_HOST` / `SCRIBE_PORT` | `127.0.0.1` / `8787` | 监听地址 |
+| `SCRIBE_MAX_UPLOAD_MB` | `4096` | 单文件上限 |
+
+租约时长在网页「设置 → Worker 接入 → 任务租约（秒）」里改，默认 300。
+
+首次打开网页 → 输入密码 → 进「设置」填：
+
+- **Gemini**：API Key、模型（默认 `gemini-2.5-flash`）、转写提示词、分段长度
+- **总结模型**：接口格式（OpenAI Chat Completions / Anthropic Messages）、Base URL、API Key、模型名、提示词、是否自动总结
+- **Worker**：页面会显示 token 和一条可直接复制的启动命令
+
+### 2. Worker（能访问 Google 的机器）
+
+```sh
+SCRIBE_SERVER=https://你的域名 \
+SCRIBE_WORKER_TOKEN=设置页里的token \
+GEMINI_API_KEY=你的key \
+python3 worker.py
+```
+
+- 需要 `ffmpeg`/`ffprobe` 才支持长音频自动分段（没有也能跑，只是整段上传，受 Gemini 单文件时长限制）。
+- 网络需要代理时设置 `HTTPS_PROXY=http://127.0.0.1:7890`（`urllib` 自动读取）。
+- `--once` 只处理一个任务就退出，适合 cron / 手动跑。
+- 本地文件模式（不上传原文件）：
+
+```sh
+SCRIBE_SERVER=... SCRIBE_WORKER_TOKEN=... GEMINI_API_KEY=... \
+python3 worker.py /path/to/录音.m4a --title "周会"
+```
+
+### 2b. 如果服务器本身就能访问 Google
+
+那就不用另找机器：在**同一台**服务器上再跑一个 worker 即可（`SCRIBE_SERVER=http://127.0.0.1:8787`），
+它和网站共用一台机器，但仍然是两个进程，转写失败不会拖垮网站。
+
+### 3. 测试
+
+```sh
+python3 test_e2e.py        # 全流程：上传→转写→总结→导出→删除→粘贴→本地模式
+python3 test_resilience.py # 链路抖动：重试、断点续传、租约回收、spool 补推
+```
+
+两个测试都起假的 Gemini 和假的总结接口，不花钱。
+
+## 链路不稳定时会发生什么
+
+网络不稳定时，每一段都做了兜底：
+
+| 环节 | 断了会怎样 | 兜底 |
+| --- | --- | --- |
+| worker 下载原文件 | 下到一半断 | 服务器支持 `Range`，worker 从断点续传（`206`），并校验总字节数 |
+| worker 上传到 Gemini | 上传中断 | resumable 上传，重试时先 `query` 已提交的 offset，从断点续传 |
+| Gemini 转写 / 查询状态 | 503、超时、连接重置 | 指数退避 + 抖动重试（5xx/429/408 重试，4xx 不重试），尊重 `Retry-After` |
+| 总结接口 | 同上 | 同样带重试（4 次） |
+| worker 自己掉线 | 任务卡在「转写中」 | 租约 + 心跳：超过 `lease_seconds`（默认 300s）没心跳，任务自动回到队列被别的 worker 领走 |
+| worker 推结果时服务器不可达 | 稿子推不上去 | 结果先写本地 spool 文件再推；推送失败退避重试（最长 20 次），进程重启时自动补推 |
+| 服务器重启 | 内存状态丢失 | 所有状态在 SQLite 里，重启后队列照旧 |
+
+注意：**转写是幂等的**——同一个任务被重排后重新转写，结果覆盖旧的，不会产生重复任务。
+
+### 一个已知的边界
+
+租约过期后任务会被重新领取，但**原来那个 worker 如果其实还活着**（只是心跳丢了），它转写完成后推送结果时，
+服务器会照收（结果一样，覆盖即可）。代价是同一段音频可能被 Gemini 转写两次、多花一次钱。
+默认租约 300 秒、心跳 100 秒，正常网络下不会触发；真遇到长时间断网，宁可多花一次也不让任务卡死。
+
+## 行为细节
+
+- **长文件**：worker 用 `ffprobe` 读时长，超过 `chunk_seconds`（默认 1800 秒）就用 `ffmpeg` 切成 m4a 片段逐段转写，最后拼接。每段单独上传 Gemini Files API，用完即删。
+- **文件清理**：转写成功后默认删除服务器上的原始文件（设置里可关）。任务超过 `keep_days` 天整体清理。
+- **总结**：转写完成后自动触发（可关）；也可以随时点「总结」重跑，或在任务上临时换格式/模型。
+- **粘贴文字稿**：没有音频也能用——直接贴文字稿，走同一套总结流程。
+- **导出**：一键导出 Markdown（文字稿 + 总结）。
+- **安全**：登录用 HttpOnly cookie；API Key 存在服务器 SQLite 里，接口只回显 `••••末四位`；worker 用独立 token（可重新生成）。
+
+## HTTP API 速查
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/api/login` | `{password}` → 设 cookie |
+| GET | `/api/jobs` | 任务列表 |
+| POST | `/api/jobs` | multipart 上传（字段 `file`、`title`） |
+| GET | `/api/jobs/<id>` | 任务详情（含文字稿、总结） |
+| POST | `/api/jobs/<id>/summarize` | 重新总结，可带 `format`/`model`/`base_url` 覆盖 |
+| POST | `/api/jobs/<id>/retry` | 重新排队转写（原文件还在时） |
+| GET | `/api/jobs/<id>/export` | 导出 Markdown |
+| DELETE | `/api/jobs/<id>` | 删除任务 |
+| POST | `/api/jobs/text` | 粘贴文字稿 `{text, title}` |
+| GET/POST | `/api/settings` | 读/写配置 |
+| GET | `/api/worker/next` | worker 领任务（`X-Worker-Token`） |
+| GET | `/api/worker/file/<id>` | worker 下载原文件 |
+| POST | `/api/worker/<id>/heartbeat` | worker 续租（转写期间定期调用） |
+| POST | `/api/worker/<id>/result` | worker 交文字稿 |
+| POST | `/api/worker/<id>/fail` | worker 报失败 |
+| POST | `/api/worker/import` | 本地模式：直接推文字稿建任务 |

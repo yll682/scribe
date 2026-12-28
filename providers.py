@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""外部模型接口：Gemini（转写）、OpenAI 兼容 / Anthropic 兼容（总结）。
+
+只用标准库。所有请求走 urllib，自动尊重 http_proxy / https_proxy 环境变量。
+所有调用都带重试（指数退避 + 抖动 + Retry-After），因为国内到境外链路经常抖动。
+"""
+from __future__ import annotations
+
+import json
+import os
+import random
+import time
+import urllib.error
+import urllib.request
+
+GEMINI_BASE = os.environ.get("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com").rstrip("/")
+
+# 这些状态码值得重试：限流、超时、网关/上游临时故障
+RETRY_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 520, 521, 522, 524, 529}
+
+
+class ProviderError(RuntimeError):
+    def __init__(self, msg, status=None, retryable=False, retry_after=None):
+        super().__init__(msg)
+        self.status = status
+        self.retryable = retryable
+        self.retry_after = retry_after
+
+
+# ---------------------------------------------------------------- 基础请求
+
+
+def _open(method, url, headers=None, body=None, timeout=60):
+    req = urllib.request.Request(url, data=body, method=method)
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    opener = urllib.request.build_opener()  # 默认带 ProxyHandler(getproxies())，吃环境变量
+    try:
+        return opener.open(req, timeout=timeout)
+    except urllib.error.HTTPError as e:
+        try:
+            detail = e.read(4000).decode("utf-8", "replace")
+        except Exception:
+            detail = ""
+        ra = None
+        try:
+            ra = float(e.headers.get("Retry-After")) if e.headers and e.headers.get("Retry-After") else None
+        except (TypeError, ValueError):
+            ra = None
+        raise ProviderError(
+            f"HTTP {e.code} {url.split('?')[0]}: {detail}",
+            status=e.code, retryable=e.code in RETRY_STATUS, retry_after=ra,
+        ) from None
+    except urllib.error.URLError as e:
+        raise ProviderError(f"连接失败 {url.split('?')[0]}: {e.reason}", retryable=True) from None
+    except (TimeoutError, OSError) as e:
+        raise ProviderError(f"网络错误 {url.split('?')[0]}: {e}", retryable=True) from None
+
+
+def _json(resp):
+    raw = resp.read()
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except Exception:
+        # 200 但 body 被截断（连接中途断）也会走到这里，值得重试
+        raise ProviderError(f"返回不是 JSON: {raw[:500]!r}", retryable=True) from None
+
+
+def _post_json(url, payload, headers=None, timeout=120):
+    h = {"Content-Type": "application/json"}
+    h.update(headers or {})
+    resp = _open("POST", url, h, json.dumps(payload).encode("utf-8"), timeout)
+    with resp:
+        return _json(resp)
+
+
+def retry(fn, attempts=5, base=2.0, cap=60.0, label="", log=None):
+    """对可重试的 ProviderError 做指数退避重试。"""
+    last = None
+    for i in range(attempts):
+        try:
+            return fn()
+        except ProviderError as e:
+            last = e
+            if not e.retryable or i == attempts - 1:
+                raise
+            wait = min(cap, base * (2 ** i)) * (0.7 + random.random() * 0.6)
+            if e.retry_after:
+                wait = max(wait, min(e.retry_after, cap))
+            if log:
+                log(f"{label} 第 {i + 1} 次失败（{e}），{wait:.1f}s 后重试")
+            time.sleep(wait)
+    raise last
+
+
+# ---------------------------------------------------------------- Gemini
+
+
+def _upload_start(base, api_key, size, mime, display_name, timeout=60):
+    headers = {
+        "X-Goog-Upload-Protocol": "resumable",
+        "X-Goog-Upload-Command": "start",
+        "X-Goog-Upload-Header-Content-Length": str(size),
+        "X-Goog-Upload-Header-Content-Type": mime,
+        "Content-Type": "application/json",
+    }
+    body = json.dumps({"file": {"display_name": display_name}}).encode("utf-8")
+    resp = _open("POST", f"{base}/upload/v1beta/files?key={api_key}", headers, body, timeout)
+    with resp:
+        url = resp.headers.get("X-Goog-Upload-URL") or resp.headers.get("x-goog-upload-url")
+        resp.read()
+    if not url:
+        raise ProviderError("Files API 没有返回 X-Goog-Upload-URL", retryable=True)
+    return url
+
+
+def _upload_offset(upload_url, timeout=60):
+    """查询 resumable 上传已提交的字节数。"""
+    resp = _open("POST", upload_url,
+                 {"X-Goog-Upload-Command": "query", "Content-Length": "0"}, b"", timeout)
+    with resp:
+        got = resp.headers.get("X-Goog-Upload-Size-Received") or resp.headers.get("x-goog-upload-size-received")
+        resp.read()
+    try:
+        return int(got or 0)
+    except ValueError:
+        return 0
+
+
+def gemini_upload(path, mime, api_key, display_name, base=None, timeout=1800, log=None):
+    """Files API resumable 上传，断线后从已提交的 offset 续传。返回 file 对象。"""
+    base = (base or GEMINI_BASE).rstrip("/")
+    size = os.path.getsize(path)
+    state = {"url": None, "started": False}
+
+    def attempt():
+        if not state["url"]:
+            state["url"] = _upload_start(base, api_key, size, mime, display_name)
+        offset = 0
+        if state["started"]:
+            try:
+                offset = _upload_offset(state["url"])
+            except ProviderError:
+                offset = 0
+            if offset > size:
+                offset = 0
+        state["started"] = True
+        with open(path, "rb") as f:
+            f.seek(offset)
+            headers = {
+                "X-Goog-Upload-Command": "upload, finalize",
+                "X-Goog-Upload-Offset": str(offset),
+                "Content-Length": str(size - offset),
+                "Content-Type": mime,
+            }
+            resp = _open("POST", state["url"], headers, f, timeout=timeout)
+            with resp:
+                data = _json(resp)
+        info = data.get("file") or {}
+        if not info.get("name"):
+            raise ProviderError(f"上传返回异常: {json.dumps(data)[:500]}", retryable=True)
+        return info
+
+    return retry(attempt, attempts=6, base=3.0, label="Gemini 上传", log=log)
+
+
+def _get_file(name, api_key, base, timeout=60):
+    resp = _open("GET", f"{base}/v1beta/{name}?key={api_key}", timeout=timeout)
+    with resp:
+        return _json(resp)
+
+
+def gemini_wait_active(name, api_key, base=None, timeout=900, interval=2.0, log=None):
+    base = (base or GEMINI_BASE).rstrip("/")
+    deadline = time.time() + timeout
+    while True:
+        info = retry(lambda: _get_file(name, api_key, base), attempts=4, label="查询文件状态", log=log)
+        state = info.get("state")
+        if state == "ACTIVE":
+            return info
+        if state == "FAILED":
+            raise ProviderError(f"Gemini 处理文件失败: {json.dumps(info)[:500]}")
+        if time.time() > deadline:
+            raise ProviderError(f"等待 Gemini 处理文件超时（state={state}）", retryable=True)
+        time.sleep(interval)
+
+
+def gemini_delete(name, api_key, base=None):
+    base = (base or GEMINI_BASE).rstrip("/")
+    try:
+        resp = _open("DELETE", f"{base}/v1beta/{name}?key={api_key}", timeout=60)
+        with resp:
+            resp.read()
+    except ProviderError:
+        pass  # 删不掉不影响结果，Files API 自己会过期
+
+
+def _thinking_config(model):
+    """2.5-flash 系列关掉思考，转写更快；其他模型不传。"""
+    m = (model or "").lower()
+    if m.startswith("gemini-2.5-flash") or m.startswith("gemini-flash"):
+        return {"thinkingBudget": 0}
+    return None
+
+
+def gemini_transcribe(file_uri, mime, api_key, prompt, model="gemini-2.5-flash",
+                      base=None, timeout=1800, max_output_tokens=65536, log=None):
+    """调用 generateContent，返回 (text, meta)。带重试。"""
+    base = (base or GEMINI_BASE).rstrip("/")
+    url = f"{base}/v1beta/models/{model}:generateContent?key={api_key}"
+    file_part = {"file_data": {"file_uri": file_uri}}
+    if mime:
+        file_part["file_data"]["mime_type"] = mime
+    gen = {"temperature": 0, "maxOutputTokens": max_output_tokens}
+    tc = _thinking_config(model)
+    if tc:
+        gen["thinkingConfig"] = tc
+    payload = {
+        "contents": [{"role": "user", "parts": [file_part, {"text": prompt}]}],
+        "generationConfig": gen,
+    }
+
+    def attempt():
+        data = _post_json(url, payload, timeout=timeout)
+        cands = data.get("candidates") or []
+        if not cands:
+            raise ProviderError(f"Gemini 没有返回候选: {json.dumps(data.get('promptFeedback') or data)[:500]}",
+                                retryable=True)
+        cand = cands[0]
+        parts = (cand.get("content") or {}).get("parts") or []
+        text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+        finish = cand.get("finishReason")
+        if not text.strip():
+            raise ProviderError(f"Gemini 返回空文本（finishReason={finish}）", retryable=True)
+        meta = {
+            "model": model,
+            "finish_reason": finish,
+            "truncated": finish == "MAX_TOKENS",
+            "usage": data.get("usageMetadata"),
+        }
+        return text.strip(), meta
+
+    return retry(attempt, attempts=5, base=3.0, label="Gemini 转写", log=log)
+
+
+# ---------------------------------------------------------------- 总结：OpenAI 兼容
+
+
+def _openai_url(base_url):
+    url = (base_url or "https://api.openai.com/v1").rstrip("/")
+    if url.endswith("/chat/completions"):
+        return url
+    if url.endswith("/v1"):
+        return url + "/chat/completions"
+    return url + "/v1/chat/completions"
+
+
+def openai_chat(base_url, api_key, model, system, user, max_tokens=4096, timeout=600, log=None):
+    url = _openai_url(base_url)
+    messages = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    messages.append({"role": "user", "content": user})
+    payload = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "temperature": 0.3,
+        "stream": False,
+    }
+    headers = {"Authorization": f"Bearer {api_key}"}
+
+    def attempt():
+        data = _post_json(url, payload, headers, timeout)
+        choices = data.get("choices") or []
+        if not choices:
+            raise ProviderError(f"OpenAI 兼容接口没有返回 choices: {json.dumps(data)[:500]}", retryable=True)
+        msg = choices[0].get("message") or {}
+        text = msg.get("content") or ""
+        if isinstance(text, list):  # 少数实现返回分段 content
+            text = "".join(p.get("text", "") for p in text if isinstance(p, dict))
+        if not text.strip():
+            raise ProviderError(f"OpenAI 兼容接口返回空内容: {json.dumps(data)[:500]}", retryable=True)
+        return text.strip(), {"model": model, "usage": data.get("usage"),
+                              "finish_reason": choices[0].get("finish_reason")}
+
+    return retry(attempt, attempts=4, base=2.0, label="总结(OpenAI)", log=log)
+
+
+# ---------------------------------------------------------------- 总结：Anthropic 兼容
+
+
+def _anthropic_url(base_url):
+    url = (base_url or "https://api.anthropic.com").rstrip("/")
+    if url.endswith("/messages"):
+        return url
+    if url.endswith("/v1"):
+        return url + "/messages"
+    return url + "/v1/messages"
+
+
+def anthropic_messages(base_url, api_key, model, system, user, max_tokens=4096, timeout=600, log=None):
+    url = _anthropic_url(base_url)
+    payload = {
+        "model": model,
+        "max_tokens": max_tokens,
+        "messages": [{"role": "user", "content": user}],
+    }
+    if system:
+        payload["system"] = system
+    headers = {
+        "x-api-key": api_key,
+        "anthropic-version": "2023-06-01",
+    }
+
+    def attempt():
+        data = _post_json(url, payload, headers, timeout)
+        blocks = data.get("content") or []
+        text = "".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
+        if not text.strip():
+            raise ProviderError(f"Anthropic 兼容接口返回空内容: {json.dumps(data)[:500]}", retryable=True)
+        return text.strip(), {"model": model, "usage": data.get("usage"),
+                              "stop_reason": data.get("stop_reason")}
+
+    return retry(attempt, attempts=4, base=2.0, label="总结(Anthropic)", log=log)
+
+
+# ---------------------------------------------------------------- 统一入口
+
+
+def summarize_once(cfg, system, user, max_tokens=4096, timeout=600, log=None):
+    """cfg: {format: openai|anthropic, base_url, api_key, model}"""
+    fmt = (cfg.get("format") or "openai").lower()
+    if fmt == "anthropic":
+        return anthropic_messages(cfg.get("base_url"), cfg.get("api_key"), cfg.get("model"),
+                                  system, user, max_tokens, timeout, log=log)
+    if fmt == "openai":
+        return openai_chat(cfg.get("base_url"), cfg.get("api_key"), cfg.get("model"),
+                           system, user, max_tokens, timeout, log=log)
+    raise ProviderError(f"不支持的总结接口格式: {fmt}")

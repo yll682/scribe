@@ -1,0 +1,556 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scribe · 转写与总结</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --line:#2a2f3a;
+    --text:#e6e8ee; --dim:#8b93a7; --accent:#5b8cff; --ok:#3ecf8e; --warn:#e0b341; --err:#e5534b;
+    --radius:10px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{background:var(--bg);color:var(--text);font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+  button,input,textarea,select{font:inherit;color:inherit}
+  a{color:var(--accent)}
+  .hidden{display:none !important}
+
+  /* 登录 */
+  #login{height:100%;display:flex;align-items:center;justify-content:center}
+  .loginbox{width:320px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:24px}
+  .loginbox h1{font-size:18px;margin:0 0 4px}
+  .loginbox p{color:var(--dim);margin:0 0 16px;font-size:13px}
+
+  /* 布局 */
+  #app{display:grid;grid-template-columns:280px 1fr;height:100%}
+  aside{background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+  .brand{padding:16px 16px 12px;display:flex;align-items:center;justify-content:space-between}
+  .brand b{font-size:15px;letter-spacing:.5px}
+  .brand small{color:var(--dim)}
+  .uploadzone{margin:0 12px 12px;border:1px dashed var(--line);border-radius:var(--radius);padding:14px;text-align:center;color:var(--dim);cursor:pointer;transition:.15s}
+  .uploadzone:hover,.uploadzone.drag{border-color:var(--accent);color:var(--text);background:#1b2130}
+  .uploadzone b{color:var(--text);display:block;margin-bottom:2px}
+  .progress{margin:0 12px 10px;height:4px;background:var(--panel2);border-radius:2px;overflow:hidden}
+  .progress > i{display:block;height:100%;width:0;background:var(--accent);transition:width .2s}
+  .joblist{flex:1;overflow:auto;padding:0 8px 8px}
+  .jobitem{padding:9px 10px;border-radius:8px;cursor:pointer;margin-bottom:2px}
+  .jobitem:hover{background:var(--panel2)}
+  .jobitem.active{background:#232b3d}
+  .jobitem .t{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .jobitem .m{font-size:11px;color:var(--dim);display:flex;gap:6px;align-items:center;margin-top:2px}
+  .dot{width:6px;height:6px;border-radius:50%;display:inline-block}
+  .s-uploaded .dot{background:var(--warn)} .s-transcribing .dot{background:var(--accent)}
+  .s-transcribed .dot{background:var(--ok)} .s-summarizing .dot{background:var(--accent)}
+  .s-done .dot{background:var(--ok)} .s-failed .dot{background:var(--err)}
+  .asidefoot{border-top:1px solid var(--line);padding:8px;display:flex;gap:6px}
+
+  main{display:flex;flex-direction:column;min-width:0;min-height:0}
+  .topbar{display:flex;align-items:center;gap:10px;padding:14px 20px;border-bottom:1px solid var(--line)}
+  .topbar h2{margin:0;font-size:16px;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .content{flex:1;overflow:auto;padding:20px}
+  .empty{color:var(--dim);text-align:center;margin-top:80px}
+
+  .btn{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer;transition:.15s}
+  .btn:hover{border-color:#3a4152;background:#242936}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  .btn.primary:hover{filter:brightness(1.08)}
+  .btn.danger{color:var(--err)}
+  .btn:disabled{opacity:.5;cursor:not-allowed}
+  .btn.sm{padding:3px 9px;font-size:12px}
+
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);margin-bottom:16px}
+  .card > header{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line);font-size:13px;color:var(--dim)}
+  .card > header .grow{flex:1}
+  .card > .body{padding:14px}
+  .text{white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.75}
+  .meta{font-size:12px;color:var(--dim);margin-top:8px}
+
+  .field{margin-bottom:14px}
+  .field label{display:block;font-size:12px;color:var(--dim);margin-bottom:4px}
+  .field input[type=text],.field input[type=password],.field input[type=number],.field textarea,.field select{
+    width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 10px;outline:none}
+  .field input:focus,.field textarea:focus,.field select:focus{border-color:var(--accent)}
+  .field textarea{resize:vertical;min-height:80px;line-height:1.6}
+  .field .hint{font-size:11px;color:var(--dim);margin-top:4px}
+  .row{display:flex;gap:12px} .row > *{flex:1}
+  .seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+  .seg button{background:transparent;border:0;padding:6px 14px;cursor:pointer;color:var(--dim)}
+  .seg button.on{background:var(--accent);color:#fff}
+  .toast{position:fixed;right:18px;bottom:18px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:10px 14px;max-width:360px;font-size:13px;box-shadow:0 8px 24px rgba(0,0,0,.4);z-index:99}
+  .toast.err{border-color:var(--err)} .toast.ok{border-color:var(--ok)}
+  .pill{font-size:11px;padding:1px 7px;border-radius:99px;background:var(--panel2);border:1px solid var(--line);color:var(--dim)}
+  code{background:var(--panel2);padding:1px 5px;border-radius:4px;font-size:12px}
+  @media (max-width:760px){ #app{grid-template-columns:1fr} aside{display:none} }
+</style>
+</head>
+<body>
+
+<div id="login">
+  <form class="loginbox" id="loginform">
+    <h1>Scribe</h1>
+    <p>音视频转写 · 总结</p>
+    <div class="field"><input type="password" id="pw" placeholder="访问密码" autocomplete="current-password" required></div>
+    <button class="btn primary" style="width:100%" type="submit">进入</button>
+    <div class="field" style="margin:10px 0 0"><span id="loginerr" style="color:var(--err);font-size:12px"></span></div>
+  </form>
+</div>
+
+<div id="app" class="hidden">
+  <aside>
+    <div class="brand"><b>Scribe</b><small id="count"></small></div>
+    <div class="uploadzone" id="drop">
+      <b>上传音视频</b>
+      <span>点击选择，或把文件拖到这里</span>
+      <input type="file" id="file" class="hidden" accept="audio/*,video/*">
+    </div>
+    <div class="progress hidden" id="prog"><i></i></div>
+    <div class="joblist" id="jobs"></div>
+    <div class="asidefoot">
+      <button class="btn sm" id="btnSettings" style="flex:1">设置</button>
+      <button class="btn sm" id="btnPaste" style="flex:1">粘贴文字稿</button>
+    </div>
+  </aside>
+
+  <main>
+    <div class="topbar">
+      <h2 id="title">选择一个任务</h2>
+      <span id="statusPill"></span>
+      <button class="btn sm hidden" id="btnRetry">重新转写</button>
+      <button class="btn sm hidden" id="btnSummarize">总结</button>
+      <button class="btn sm hidden" id="btnExport">导出 Markdown</button>
+      <button class="btn sm danger hidden" id="btnDelete">删除</button>
+    </div>
+    <div class="content" id="content">
+      <div class="empty">左边上传一个音频或视频，或者粘贴一段文字稿。</div>
+    </div>
+  </main>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+let state = { jobs: [], current: null, settings: null, timer: null };
+
+function toast(msg, kind) {
+  const t = el('div', 'toast ' + (kind || ''), msg);
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), 4000);
+}
+
+async function api(path, opts) {
+  const r = await fetch(path, Object.assign({ credentials: 'same-origin' }, opts || {}));
+  const ct = r.headers.get('content-type') || '';
+  const data = ct.includes('json') ? await r.json() : await r.text();
+  if (!r.ok) throw new Error((data && data.error) || ('HTTP ' + r.status));
+  return data;
+}
+
+/* ---------------- 登录 ---------------- */
+async function boot() {
+  try {
+    const s = await api('/api/session');
+    if (s.authed) return enterApp();
+  } catch (e) {}
+  $('#login').classList.remove('hidden');
+}
+$('#loginform').addEventListener('submit', async e => {
+  e.preventDefault();
+  try {
+    await api('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: $('#pw').value }) });
+    $('#login').classList.add('hidden');
+    enterApp();
+  } catch (err) { $('#loginerr').textContent = err.message; }
+});
+
+function enterApp() {
+  $('#login').classList.add('hidden');
+  $('#app').classList.remove('hidden');
+  refreshJobs();
+  clearInterval(state.timer);
+  state.timer = setInterval(() => {
+    if (document.hidden) return;
+    refreshJobs(true);
+    if (state.current) refreshCurrent(true);
+  }, 3000);
+}
+
+/* ---------------- 任务列表 ---------------- */
+const STATUS = { uploaded: '待转写', transcribing: '转写中', transcribed: '已转写',
+                 summarizing: '总结中', done: '已完成', failed: '失败' };
+
+async function refreshJobs(quiet) {
+  try {
+    const d = await api('/api/jobs');
+    state.jobs = d.jobs;
+    renderJobs();
+  } catch (e) { if (!quiet) toast(e.message, 'err'); }
+}
+
+function renderJobs() {
+  const box = $('#jobs');
+  box.innerHTML = '';
+  $('#count').textContent = state.jobs.length ? state.jobs.length + ' 个任务' : '';
+  if (!state.jobs.length) { box.appendChild(el('div', 'empty', '还没有任务')); return; }
+  for (const j of state.jobs) {
+    const it = el('div', 'jobitem s-' + j.status + (state.current && state.current.id === j.id ? ' active' : ''));
+    it.appendChild(el('div', 't', j.title));
+    const m = el('div', 'm');
+    m.appendChild(el('span', 'dot'));
+    m.appendChild(el('span', '', STATUS[j.status] || j.status));
+    m.appendChild(el('span', '', '· ' + fmtTime(j.created_at)));
+    it.appendChild(m);
+    it.onclick = () => openJob(j.id);
+    box.appendChild(it);
+  }
+}
+
+function fmtTime(ts) {
+  const d = new Date(ts * 1000), now = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  if (d.toDateString() === now.toDateString()) return pad(d.getHours()) + ':' + pad(d.getMinutes());
+  return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+function fmtSize(n) {
+  if (!n) return '';
+  if (n < 1024) return n + ' B';
+  if (n < 1048576) return (n / 1024).toFixed(0) + ' KB';
+  if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
+  return (n / 1073741824).toFixed(2) + ' GB';
+}
+
+/* ---------------- 任务详情 ---------------- */
+async function openJob(id) {
+  try {
+    state.current = await api('/api/jobs/' + id);
+    renderJobs();
+    renderJob();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function refreshCurrent(quiet) {
+  if (!state.current) return;
+  try {
+    const j = await api('/api/jobs/' + state.current.id);
+    const changed = j.status !== state.current.status || j.transcript !== state.current.transcript
+      || j.summary !== state.current.summary || j.error !== state.current.error;
+    state.current = j;
+    if (changed) { renderJobs(); renderJob(); }
+  } catch (e) { if (!quiet) toast(e.message, 'err'); }
+}
+
+function renderJob() {
+  const j = state.current;
+  const c = $('#content');
+  c.innerHTML = '';
+  if (!j) return;
+  $('#title').textContent = j.title;
+  $('#statusPill').textContent = STATUS[j.status] || j.status;
+  $('#btnRetry').classList.toggle('hidden', !(j.status === 'failed' || j.status === 'uploaded') || j.file_deleted);
+  $('#btnSummarize').classList.toggle('hidden', !j.has_transcript);
+  $('#btnExport').classList.toggle('hidden', !(j.has_transcript || j.has_summary));
+  $('#btnDelete').classList.remove('hidden');
+
+  const info = el('div', 'meta');
+  const bits = [];
+  if (j.filename) bits.push(j.filename);
+  if (j.size) bits.push(fmtSize(j.size));
+  if (j.mime) bits.push(j.mime);
+  if (j.file_deleted) bits.push('原始文件已删除');
+  info.textContent = bits.join(' · ');
+  c.appendChild(info);
+
+  if (j.error) {
+    const card = el('div', 'card');
+    const b = el('div', 'body');
+    b.appendChild(el('div', 'text', j.error));
+    b.style.color = 'var(--err)';
+    card.appendChild(b);
+    c.appendChild(card);
+  }
+
+  if (j.status === 'uploaded') {
+    c.appendChild(el('div', 'empty', '等待 worker 领取任务…（worker 需要在能访问 Google 的机器上运行）'));
+  }
+  if (j.status === 'transcribing') {
+    c.appendChild(el('div', 'empty', j.lease_expired
+      ? 'worker 掉线了（心跳超时），任务会在下一次领取时自动重排。'
+      : '正在转写，稍等…'));
+  }
+
+  if (j.has_transcript) {
+    const card = el('div', 'card');
+    const h = el('header');
+    h.appendChild(el('span', 'grow', '文字稿'));
+    const copy = el('button', 'btn sm', '复制');
+    copy.onclick = () => { navigator.clipboard.writeText(j.transcript); toast('已复制', 'ok'); };
+    h.appendChild(copy);
+    card.appendChild(h);
+    const body = el('div', 'body');
+    body.appendChild(el('div', 'text', j.transcript));
+    card.appendChild(body);
+    c.appendChild(card);
+  }
+
+  if (j.has_summary) {
+    const card = el('div', 'card');
+    const h = el('header');
+    h.appendChild(el('span', 'grow', '总结'));
+    const copy = el('button', 'btn sm', '复制');
+    copy.onclick = () => { navigator.clipboard.writeText(j.summary); toast('已复制', 'ok'); };
+    h.appendChild(copy);
+    card.appendChild(h);
+    const body = el('div', 'body');
+    body.appendChild(el('div', 'text', j.summary));
+    if (j.summary_meta && j.summary_meta.model) {
+      body.appendChild(el('div', 'meta', '模型：' + j.summary_meta.model));
+    }
+    card.appendChild(body);
+    c.appendChild(card);
+  }
+}
+
+$('#btnDelete').onclick = async () => {
+  if (!state.current || !confirm('删除这个任务？文字稿和总结都会一起删掉。')) return;
+  try {
+    await api('/api/jobs/' + state.current.id, { method: 'DELETE' });
+    state.current = null;
+    $('#title').textContent = '选择一个任务';
+    $('#statusPill').textContent = '';
+    ['#btnRetry','#btnSummarize','#btnExport','#btnDelete'].forEach(s => $(s).classList.add('hidden'));
+    $('#content').innerHTML = '<div class="empty">已删除。</div>';
+    refreshJobs();
+  } catch (e) { toast(e.message, 'err'); }
+};
+
+$('#btnRetry').onclick = async () => {
+  try {
+    await api('/api/jobs/' + state.current.id + '/retry', { method: 'POST' });
+    toast('已重新排队', 'ok');
+    refreshCurrent();
+  } catch (e) { toast(e.message, 'err'); }
+};
+
+$('#btnSummarize').onclick = async () => {
+  const btn = $('#btnSummarize');
+  btn.disabled = true; btn.textContent = '总结中…';
+  try {
+    await api('/api/jobs/' + state.current.id + '/summarize', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    toast('总结完成', 'ok');
+    await refreshCurrent();
+  } catch (e) { toast(e.message, 'err'); }
+  btn.disabled = false; btn.textContent = '总结';
+};
+
+$('#btnExport').onclick = () => {
+  if (state.current) window.location = '/api/jobs/' + state.current.id + '/export';
+};
+
+/* ---------------- 上传 ---------------- */
+const drop = $('#drop');
+drop.onclick = () => $('#file').click();
+$('#file').onchange = e => { if (e.target.files[0]) upload(e.target.files[0]); e.target.value = ''; };
+['dragenter','dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('drag'); }));
+['dragleave','drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('drag'); }));
+drop.addEventListener('drop', e => { if (e.dataTransfer.files[0]) upload(e.dataTransfer.files[0]); });
+
+function upload(file) {
+  const fd = new FormData();
+  fd.append('file', file);
+  fd.append('title', file.name.replace(/\.[^.]+$/, ''));
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/api/jobs');
+  const prog = $('#prog'); prog.classList.remove('hidden');
+  xhr.upload.onprogress = e => {
+    if (e.lengthComputable) prog.firstElementChild.style.width = (e.loaded / e.total * 100) + '%';
+  };
+  xhr.onload = () => {
+    prog.classList.add('hidden'); prog.firstElementChild.style.width = '0';
+    let d = {}; try { d = JSON.parse(xhr.responseText); } catch (e) {}
+    if (xhr.status === 200 && d.id) {
+      toast('已上传：' + file.name, 'ok');
+      refreshJobs().then(() => openJob(d.id));
+    } else {
+      toast(d.error || ('上传失败 HTTP ' + xhr.status), 'err');
+    }
+  };
+  xhr.onerror = () => { prog.classList.add('hidden'); toast('上传失败：网络错误', 'err'); };
+  xhr.send(fd);
+}
+
+/* ---------------- 粘贴文字稿 ---------------- */
+$('#btnPaste').onclick = () => {
+  const text = prompt('粘贴文字稿（会直接进入「已转写」，然后自动总结）：');
+  if (!text || !text.trim()) return;
+  api('/api/jobs/text', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: text.trim() }) })
+    .then(d => { refreshJobs().then(() => openJob(d.id)); })
+    .catch(e => toast(e.message, 'err'));
+};
+
+/* ---------------- 设置 ---------------- */
+$('#btnSettings').onclick = async () => {
+  try {
+    state.settings = await api('/api/settings');
+    renderSettings();
+  } catch (e) { toast(e.message, 'err'); }
+};
+
+function field(label, input, hint) {
+  const f = el('div', 'field');
+  f.appendChild(el('label', '', label));
+  f.appendChild(input);
+  if (hint) f.appendChild(el('div', 'hint', hint));
+  return f;
+}
+function input(type, value, placeholder) {
+  const i = el('input'); i.type = type; i.value = value || ''; if (placeholder) i.placeholder = placeholder;
+  return i;
+}
+function textarea(value, rows) {
+  const t = el('textarea'); t.value = value || ''; if (rows) t.rows = rows;
+  return t;
+}
+
+function renderSettings() {
+  const s = state.settings;
+  const c = $('#content');
+  c.innerHTML = '';
+  $('#title').textContent = '设置';
+  $('#statusPill').textContent = '';
+  ['#btnRetry','#btnSummarize','#btnExport','#btnDelete'].forEach(x => $(x).classList.add('hidden'));
+
+  /* Gemini */
+  const g = s.gemini;
+  const card1 = el('div', 'card');
+  card1.appendChild(el('header', '', 'Gemini 转写（由 worker 调用）'));
+  const b1 = el('div', 'body');
+  const gKey = input('password', g.api_key, 'AIza...');
+  b1.appendChild(field('API Key', gKey, '留空表示不修改；Key 存在服务器数据库里，不会回传给浏览器。'));
+  const gModel = input('text', g.model, 'gemini-2.5-flash');
+  const gBase = input('text', g.base_url, '留空 = 官方 https://generativelanguage.googleapis.com');
+  const row1 = el('div', 'row');
+  row1.appendChild(field('模型', gModel));
+  row1.appendChild(field('Base URL（可选）', gBase));
+  b1.appendChild(row1);
+  const gPrompt = textarea(g.prompt, 6);
+  b1.appendChild(field('转写提示词', gPrompt));
+  const gChunk = input('number', g.chunk_seconds);
+  b1.appendChild(field('长音频分段长度（秒）', gChunk, '超过这个长度的文件会先用 ffmpeg 切成音频片段再逐段转写，默认 1800。'));
+  card1.appendChild(b1);
+  c.appendChild(card1);
+
+  /* 总结 */
+  const m = s.summary;
+  const card2 = el('div', 'card');
+  card2.appendChild(el('header', '', '总结模型'));
+  const b2 = el('div', 'body');
+
+  const segWrap = el('div', 'field');
+  segWrap.appendChild(el('label', '', '接口格式'));
+  const seg = el('div', 'seg');
+  const bOpenai = el('button', m.format === 'openai' ? 'on' : '', 'OpenAI Chat Completions');
+  const bAnthropic = el('button', m.format === 'anthropic' ? 'on' : '', 'Anthropic Messages');
+  bOpenai.type = bAnthropic.type = 'button';
+  let fmt = m.format;
+  bOpenai.onclick = () => { fmt = 'openai'; bOpenai.className = 'on'; bAnthropic.className = ''; };
+  bAnthropic.onclick = () => { fmt = 'anthropic'; bAnthropic.className = 'on'; bOpenai.className = ''; };
+  seg.appendChild(bOpenai); seg.appendChild(bAnthropic);
+  segWrap.appendChild(seg);
+  b2.appendChild(segWrap);
+
+  const mBase = input('text', m.base_url, 'https://api.deepseek.com/v1');
+  b2.appendChild(field('Base URL', mBase, 'OpenAI 格式填到 /v1 即可；Anthropic 格式填到域名即可（会自动补 /v1/messages）。'));
+  const mKey = input('password', m.api_key, 'sk-...');
+  const mModel = input('text', m.model, 'deepseek-chat');
+  const row2 = el('div', 'row');
+  row2.appendChild(field('API Key', mKey));
+  row2.appendChild(field('模型', mModel));
+  b2.appendChild(row2);
+  const mMax = input('number', m.max_tokens);
+  b2.appendChild(field('max_tokens', mMax));
+  const mSys = textarea(m.system_prompt, 3);
+  b2.appendChild(field('System 提示词', mSys));
+  const mUser = textarea(m.user_prompt, 8);
+  b2.appendChild(field('用户提示词模板', mUser, '用 {transcript} 代表文字稿。'));
+  const autoWrap = el('label');
+  autoWrap.style.cssText = 'display:flex;gap:8px;align-items:center;font-size:13px;cursor:pointer';
+  const autoCb = el('input'); autoCb.type = 'checkbox'; autoCb.checked = !!m.auto;
+  autoWrap.appendChild(autoCb); autoWrap.appendChild(el('span', '', '转写完成后自动总结'));
+  b2.appendChild(autoWrap);
+  card2.appendChild(b2);
+  c.appendChild(card2);
+
+  /* worker */
+  const card3 = el('div', 'card');
+  card3.appendChild(el('header', '', 'Worker 接入'));
+  const b3 = el('div', 'body');
+  const tokRow = el('div', 'row');
+  const tokIn = input('text', s.worker_token);
+  tokIn.readOnly = true;
+  tokRow.appendChild(field('Worker Token', tokIn));
+  const rot = el('button', 'btn', '重新生成');
+  rot.style.marginTop = '22px';
+  rot.onclick = async () => {
+    if (!confirm('重新生成后，旧的 worker 会连不上，需要更新它的 SCRIBE_WORKER_TOKEN。')) return;
+    try {
+      const d = await api('/api/worker/rotate', { method: 'POST' });
+      tokIn.value = d.worker_token;
+      toast('已重新生成', 'ok');
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  tokRow.appendChild(rot);
+  b3.appendChild(tokRow);
+  const cmd = el('div', 'field');
+  cmd.appendChild(el('label', '', '在能访问 Google 的机器上运行'));
+  const pre = el('pre');
+  pre.style.cssText = 'background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:10px;overflow:auto;font-size:12px;margin:0';
+  pre.textContent =
+`SCRIBE_SERVER=${location.origin} \\
+SCRIBE_WORKER_TOKEN=${tokIn.value} \\
+GEMINI_API_KEY=你的key \\
+python3 worker.py`;
+  cmd.appendChild(pre);
+  b3.appendChild(cmd);
+  const delWrap = el('label');
+  delWrap.style.cssText = 'display:flex;gap:8px;align-items:center;font-size:13px;cursor:pointer';
+  const delCb = el('input'); delCb.type = 'checkbox'; delCb.checked = !!s.delete_after_transcribe;
+  delWrap.appendChild(delCb);
+  delWrap.appendChild(el('span', '', '转写完成后立刻删除服务器上的原始文件（省空间）'));
+  b3.appendChild(delWrap);
+  const keep = input('number', s.keep_days);
+  b3.appendChild(field('任务保留天数', keep, '超过天数的任务（含文字稿）会被清理。'));
+  const lease = input('number', s.lease_seconds);
+  b3.appendChild(field('任务租约（秒）', lease, 'worker 领取任务后多久没心跳就视为掉线、任务自动重排。默认 300。'));
+  card3.appendChild(b3);
+  c.appendChild(card3);
+
+  const save = el('button', 'btn primary', '保存设置');
+  save.onclick = async () => {
+    const payload = {
+      gemini: { api_key: gKey.value, model: gModel.value.trim(), base_url: gBase.value.trim(),
+                prompt: gPrompt.value, chunk_seconds: Number(gChunk.value) || 1800 },
+      summary: { format: fmt, base_url: mBase.value.trim(), api_key: mKey.value, model: mModel.value.trim(),
+                 max_tokens: Number(mMax.value) || 4096, system_prompt: mSys.value, user_prompt: mUser.value,
+                 auto: autoCb.checked },
+      delete_after_transcribe: delCb.checked,
+      keep_days: Number(keep.value) || 30,
+      lease_seconds: Number(lease.value) || 300,
+    };
+    try {
+      state.settings = await api('/api/settings', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+      toast('已保存', 'ok');
+      renderSettings();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  c.appendChild(save);
+}
+
+boot();
+</script>
+</body>
+</html>
