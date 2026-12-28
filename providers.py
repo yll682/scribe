@@ -195,8 +195,14 @@ def gemini_delete(name, api_key, base=None):
         pass  # 删不掉不影响结果，Files API 自己会过期
 
 
-def _thinking_config(model):
-    """2.5-flash 系列关掉思考，转写更快；其他模型不传。"""
+def _is_official(base):
+    return not base or "generativelanguage.googleapis.com" in base
+
+
+def _thinking_config(model, base=None):
+    """2.5-flash 系列关掉思考，转写更快；第三方端点不传，避免不认这个字段。"""
+    if not _is_official(base):
+        return None
     m = (model or "").lower()
     if m.startswith("gemini-2.5-flash") or m.startswith("gemini-flash"):
         return {"thinkingBudget": 0}
@@ -212,7 +218,7 @@ def gemini_transcribe(file_uri, mime, api_key, prompt, model="gemini-2.5-flash",
     if mime:
         file_part["file_data"]["mime_type"] = mime
     gen = {"temperature": 0, "maxOutputTokens": max_output_tokens}
-    tc = _thinking_config(model)
+    tc = _thinking_config(model, base)
     if tc:
         gen["thinkingConfig"] = tc
     payload = {
@@ -241,6 +247,100 @@ def gemini_transcribe(file_uri, mime, api_key, prompt, model="gemini-2.5-flash",
         return text.strip(), meta
 
     return retry(attempt, attempts=5, base=3.0, label="Gemini 转写", log=log)
+
+
+def gemini_transcribe_inline(audio_b64, mime, api_key, prompt, model="gemini-2.5-flash",
+                             base=None, timeout=1800, max_output_tokens=65536, log=None):
+    """把音频以 inline_data 直接塞进 generateContent（第三方 Gemini 兼容端点用）。"""
+    base = (base or GEMINI_BASE).rstrip("/")
+    url = f"{base}/v1beta/models/{model}:generateContent?key={api_key}"
+    gen = {"temperature": 0, "maxOutputTokens": max_output_tokens}
+    tc = _thinking_config(model, base)
+    if tc:
+        gen["thinkingConfig"] = tc
+    payload = {
+        "contents": [{"role": "user", "parts": [
+            {"inline_data": {"mime_type": mime, "data": audio_b64}},
+            {"text": prompt},
+        ]}],
+        "generationConfig": gen,
+    }
+
+    def attempt():
+        data = _post_json(url, payload, timeout=timeout)
+        cands = data.get("candidates") or []
+        if not cands:
+            raise ProviderError(f"Gemini 没有返回候选: {json.dumps(data.get('promptFeedback') or data)[:500]}",
+                                retryable=True)
+        cand = cands[0]
+        parts = (cand.get("content") or {}).get("parts") or []
+        text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+        finish = cand.get("finishReason")
+        if not text.strip():
+            raise ProviderError(f"Gemini 返回空文本（finishReason={finish}）", retryable=True)
+        return text.strip(), {
+            "model": model, "finish_reason": finish,
+            "truncated": finish == "MAX_TOKENS",
+            "usage": data.get("usageMetadata"),
+        }
+
+    return retry(attempt, attempts=5, base=3.0, label="Gemini 转写(inline)", log=log)
+
+
+# ---------------------------------------------------------------- Gemini 转写：OpenAI 兼容中转
+
+def _openai_audio_url(base_url):
+    url = (base_url or "").rstrip("/")
+    if not url:
+        raise ProviderError("OpenAI 兼容转写需要填 Base URL")
+    if url.endswith("/chat/completions"):
+        return url
+    if url.endswith("/v1"):
+        return url + "/chat/completions"
+    return url + "/v1/chat/completions"
+
+
+def openai_audio_transcribe(base_url, api_key, model, prompt, audio_b64, audio_format="mp3",
+                            timeout=1800, max_tokens=65536, log=None):
+    """用 OpenAI 兼容的 chat/completions 接口转写音频（Zenmux / OpenRouter / Kouri Chat 等）。
+
+    音频以 base64 内联在 input_audio 里。返回 (text, meta)。
+    """
+    url = _openai_audio_url(base_url)
+    payload = {
+        "model": model,
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {"type": "input_audio", "input_audio": {"data": audio_b64, "format": audio_format}},
+            ],
+        }],
+        "temperature": 0,
+        "max_tokens": max_tokens,
+        "stream": False,
+    }
+    headers = {"Authorization": f"Bearer {api_key}"}
+
+    def attempt():
+        data = _post_json(url, payload, headers, timeout)
+        choices = data.get("choices") or []
+        if not choices:
+            raise ProviderError(f"转写接口没有返回 choices: {json.dumps(data)[:500]}", retryable=True)
+        msg = choices[0].get("message") or {}
+        text = msg.get("content") or ""
+        if isinstance(text, list):
+            text = "".join(p.get("text", "") for p in text if isinstance(p, dict))
+        if not text.strip():
+            raise ProviderError(f"转写接口返回空内容: {json.dumps(data)[:500]}", retryable=True)
+        meta = {
+            "model": model,
+            "usage": data.get("usage"),
+            "finish_reason": choices[0].get("finish_reason"),
+        }
+        return text.strip(), meta
+
+    return retry(attempt, attempts=5, base=3.0, label="转写(OpenAI 兼容)", log=log)
 
 
 # ---------------------------------------------------------------- 总结：OpenAI 兼容

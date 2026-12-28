@@ -58,6 +58,8 @@ DEFAULT_CONFIG = {
         "silence_db": -35.0,
         "silence_min": 0.35,
         "context_chars": 300,
+        "api_style": "auto",
+        "max_inline_mb": 15,
     },
     "summary": {
         "format": "openai",          # openai | anthropic
@@ -912,6 +914,8 @@ class Handler(BaseHTTPRequestHandler):
                 "silence_db": float(g.get("silence_db") or -35.0),
                 "silence_min": float(g.get("silence_min") or 0.35),
                 "context_chars": int(g.get("context_chars") or 300),
+                "api_style": g.get("api_style") or "auto",
+                "max_inline_mb": float(g.get("max_inline_mb") or 15),
             },
         })
 

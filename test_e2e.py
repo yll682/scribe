@@ -109,7 +109,8 @@ def main():
 
         # 3. 写配置
         cfg = {
-            "gemini": {"api_key": "fake-gemini-key", "base_url": MOCK, "model": "gemini-2.5-flash"},
+            "gemini": {"api_key": "fake-gemini-key", "base_url": MOCK, "model": "gemini-2.5-flash",
+                       "api_style": "gemini"},
             "summary": {"format": "openai", "base_url": MOCK + "/v1", "api_key": "fake", "model": "m",
                         "auto": True},
         }

@@ -28,6 +28,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import mimetypes
 import os
@@ -260,6 +261,33 @@ def cut_segments(path, segments, out_dir):
     return parts or [path]
 
 
+def to_mp3(path, out_path):
+    """转成 mp3（OpenAI 兼容的 input_audio 只接受 mp3/wav 等格式）。"""
+    if not shutil.which("ffmpeg"):
+        return path
+    if Path(out_path) == Path(path):
+        out_path = Path(path).with_name(Path(path).stem + ".conv.mp3")
+    subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-i", str(path), "-vn",
+         "-c:a", "libmp3lame", "-b:a", "64k", str(out_path)],
+        check=True, timeout=3600,
+    )
+    return out_path
+
+
+def resolve_style(gemini):
+    """决定用哪种接口：gemini（官方 Files API）/ gemini-inline / openai（兼容 chat/completions）。"""
+    style = (gemini.get("api_style") or "auto").lower()
+    base = (gemini.get("base_url") or "").rstrip("/")
+    if style != "auto":
+        return style
+    if not base or "generativelanguage.googleapis.com" in base:
+        return "gemini"
+    if base.endswith("/chat/completions") or base.endswith("/v1"):
+        return "openai"
+    return "gemini-inline"
+
+
 SPEAKER_RE = re.compile(r"说话人\s*(\d+)")
 
 
@@ -306,9 +334,12 @@ def transcribe_file(path, mime, gemini, work_dir):
     model = gemini.get("model") or "gemini-2.5-flash"
     prompt = gemini.get("prompt") or "请把这段音视频完整转写成文字稿，只输出文字稿本身。"
 
+    style = resolve_style(gemini)
+    log(f"  接口方式：{style}")
     duration = probe_duration(path)
     chunk_seconds = int(gemini.get("chunk_seconds") or 1800)
     context_chars = int(gemini.get("context_chars") or 300)
+    max_inline_mb = float(gemini.get("max_inline_mb") or 15)
     parts = [path]
     segments = [(0.0, float(duration or 0.0))]
     if duration and duration > chunk_seconds * 1.2:
@@ -331,23 +362,59 @@ def transcribe_file(path, mime, gemini, work_dir):
         offset = segments[i][0] if i < len(segments) else 0.0
         chunk_prompt = build_chunk_prompt(prompt, i, len(parts), prev_tail,
                                           sorted(seen_speakers), offset)
-        log(f"  片段 {i + 1}/{len(parts)} 上传中（{part.stat().st_size // 1024} KB）")
-        info = providers.gemini_upload(str(part), part_mime, api_key,
-                                       display_name=f"{path.name}-{i}", base=base, log=log)
-        try:
-            active = providers.gemini_wait_active(info["name"], api_key, base=base, log=log)
-            uri = active.get("uri") or info.get("uri")
-            log(f"  片段 {i + 1}/{len(parts)} 转写中…")
-            text, meta = providers.gemini_transcribe(
-                uri, part_mime, api_key, chunk_prompt, model=model, base=base, log=log
-            )
-            texts.append(text)
-            metas.append(meta)
-            seen_speakers.update(speakers_in(text))
-            prev_tail = text[-context_chars:] if context_chars > 0 else ""
-        finally:
-            providers.gemini_delete(info["name"], api_key, base=base)
+        log(f"  片段 {i + 1}/{len(parts)} 处理中（{part.stat().st_size // 1024} KB）")
+        if style == "gemini":
+            try:
+                info = providers.gemini_upload(str(part), part_mime, api_key,
+                                               display_name=f"{path.name}-{i}", base=base, log=log)
+            except providers.ProviderError as e:
+                # 第三方端点可能没有 Files API：自动退回内联方式
+                if e.status in (400, 404, 405, 501):
+                    log(f"  该端点不支持 Files API（{e.status}），改用内联方式")
+                    style = "gemini-inline"
+                    info = None
+                else:
+                    raise
+            if info is not None:
+                try:
+                    active = providers.gemini_wait_active(info["name"], api_key, base=base, log=log)
+                    uri = active.get("uri") or info.get("uri")
+                    log(f"  片段 {i + 1}/{len(parts)} 转写中…")
+                    text, meta = providers.gemini_transcribe(
+                        uri, part_mime, api_key, chunk_prompt, model=model, base=base, log=log
+                    )
+                finally:
+                    providers.gemini_delete(info["name"], api_key, base=base)
+        if style != "gemini":
+            # 第三方平台：把音频内联进请求体（base64），没有 Files API 依赖
+            if style == "openai":
+                send_path = to_mp3(part, part.with_suffix(".mp3"))
+                send_mime, fmt = "audio/mpeg", "mp3"
+            else:
+                send_path = part
+                send_mime, fmt = part_mime, None
+            size_mb = send_path.stat().st_size / 1048576
+            if size_mb > max_inline_mb:
+                raise RuntimeError(
+                    f"片段 {i + 1} 有 {size_mb:.1f} MB，超过内联上限 {max_inline_mb:.0f} MB；"
+                    f"请把「长音频分段长度」调小（当前 {chunk_seconds} 秒）"
+                )
+            b64 = base64.b64encode(send_path.read_bytes()).decode("ascii")
+            log(f"  片段 {i + 1}/{len(parts)} 转写中（内联 {size_mb:.1f} MB）…")
+            if style == "openai":
+                text, meta = providers.openai_audio_transcribe(
+                    base, api_key, model, chunk_prompt, b64, audio_format=fmt, log=log
+                )
+            else:
+                text, meta = providers.gemini_transcribe_inline(
+                    b64, send_mime, api_key, chunk_prompt, model=model, base=base, log=log
+                )
+        texts.append(text)
+        metas.append(meta)
+        seen_speakers.update(speakers_in(text))
+        prev_tail = text[-context_chars:] if context_chars > 0 else ""
     return join_chunks(texts), {
+        "style": style,
         "parts": len(parts),
         "duration": duration,
         "segments": [[round(a, 1), round(b, 1)] for a, b in segments],

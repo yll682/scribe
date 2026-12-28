@@ -30,6 +30,7 @@
 | `test_e2e.py` | 端到端冒烟测试（假 Gemini + 假总结接口，不花钱） |
 | `test_resilience.py` | 链路抖动测试：重试、断点续传、租约回收、spool 补推 |
 | `test_chunking.py` | 切分测试：静音检测、切点规划、跨段提示词、拼接 |
+| `test_thirdparty.py` | 第三方 Gemini 兼容平台测试（OpenAI 兼容 / Gemini 内联） |
 
 ## 一键部署（推荐）
 
@@ -99,7 +100,7 @@ python3 server.py --host 0.0.0.0 --port 8787
 
 首次打开网页 → 输入密码 → 进「设置」填：
 
-- **Gemini**：API Key、模型（默认 `gemini-2.5-flash`）、转写提示词、分段长度
+- **Gemini**：API Key、模型（默认 `gemini-2.5-flash`）、Base URL（可填第三方平台）、接口方式、转写提示词、分段长度
 - **总结模型**：接口格式（OpenAI Chat Completions / Anthropic Messages）、Base URL、API Key、模型名、提示词、是否自动总结
 - **Worker**：页面会显示 token 和一条可直接复制的启动命令
 
@@ -157,6 +158,24 @@ python3 test_resilience.py # 链路抖动：重试、断点续传、租约回收
 租约过期后任务会被重新领取，但**原来那个 worker 如果其实还活着**（只是心跳丢了），它转写完成后推送结果时，
 服务器会照收（结果一样，覆盖即可）。代价是同一段音频可能被 Gemini 转写两次、多花一次钱。
 默认租约 300 秒、心跳 100 秒，正常网络下不会触发；真遇到长时间断网，宁可多花一次也不让任务卡死。
+
+## 第三方 Gemini 兼容平台
+
+除了官方 Gemini，也可以填第三方平台（Zenmux、OpenRouter、Kouri Chat 等）的地址、Key 和模型名
+（例如 `gemini-3.8-flash`）。设置页「接口方式」有四种：
+
+| 方式 | 说明 |
+| --- | --- |
+| 自动 | 官方地址走 Files API；填了第三方地址时，`/v1` 或 `/chat/completions` 结尾走 OpenAI 兼容，其他走 Gemini 内联 |
+| Gemini 原生 | 官方 Files API（上传 → 轮询 → generateContent） |
+| Gemini 内联 | 把音频 base64 塞进 `generateContent` 的 `inline_data`，不依赖 Files API |
+| OpenAI 兼容 | 把音频 base64 塞进 `chat/completions` 的 `input_audio`（先转成 mp3） |
+
+注意：
+
+- 第三方端点不会收到 `thinkingConfig`（官方 2.5-flash 才发，避免第三方不认这个字段）。
+- 内联方式单段有大小上限（默认 15 MB，设置页可改）；超了会提示把「长音频分段长度」调小。
+- 自动模式下如果第三方端点没有 Files API（返回 400/404/405/501），会自动退回内联方式。
 
 ## 行为细节
 
