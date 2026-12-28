@@ -81,6 +81,7 @@ DEFAULT_CONFIG = {
     "delete_after_transcribe": True,
     "keep_days": 30,
     "lease_seconds": 300,
+    "cancel_check_seconds": 5,
 }
 
 _lock = threading.RLock()
@@ -195,6 +196,7 @@ def public_config(cfg):
     out["summary"]["api_key"] = mask(cfg["summary"].get("api_key", ""))
     out["worker_token_set"] = bool(cfg.get("worker_token"))
     out["lease_seconds"] = int(cfg.get("lease_seconds") or 300)
+    out["cancel_check_seconds"] = int(cfg.get("cancel_check_seconds") or 5)
     out["worker_token"] = cfg.get("worker_token", "")
     return out
 
@@ -633,6 +635,14 @@ class Handler(BaseHTTPRequestHandler):
             if not self._worker_authed():
                 return self._send(401, {"error": "worker token 无效"})
             return self._serve_job_file(m.group(1), download=True)
+        m = re.fullmatch(r"/api/worker/([0-9a-f]+)/status", path)
+        if m:
+            if not self._worker_authed():
+                return self._send(401, {"error": "worker token 无效"})
+            row = get_job(m.group(1))
+            if not row:
+                return self._send(404, {"error": "任务不存在"})
+            return self._send(200, {"status": row["status"], "cancelled": row["status"] == "cancelled"})
 
         return self._send(404, {"error": "not found"})
 
@@ -711,6 +721,21 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:  # noqa: BLE001
                 return self._send(502, {"error": str(e)})
 
+        m = re.fullmatch(r"/api/jobs/([0-9a-f]+)/cancel", path)
+        if m:
+            if not self._require_auth():
+                return
+            jid = m.group(1)
+            row = get_job(jid)
+            if not row:
+                return self._send(404, {"error": "任务不存在"})
+            if row["status"] in ("done", "failed", "cancelled"):
+                return self._send(200, {"ok": True, "status": row["status"]})
+            update_job(jid, status="cancelled", lease_until=0,
+                       error=row["error"] or "已手动取消")
+            add_logs(jid, [{"ts": time.time(), "msg": "任务已被手动取消"}])
+            return self._send(200, {"ok": True, "status": "cancelled"})
+
         m = re.fullmatch(r"/api/jobs/([0-9a-f]+)/retry", path)
         if m:
             if not self._require_auth():
@@ -721,7 +746,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, {"error": "任务不存在"})
             if row["file_deleted"] or not row["file_path"] or not os.path.exists(row["file_path"]):
                 return self._send(400, {"error": "原始文件已删除，无法重新转写"})
-            update_job(jid, status="uploaded", error=None)
+            update_job(jid, status="uploaded", error=None, lease_until=0)
             return self._send(200, {"ok": True})
 
         if path == "/api/settings":
@@ -765,6 +790,15 @@ class Handler(BaseHTTPRequestHandler):
             body = self._json_body()
             n = add_logs(jid, body.get("entries") or [])
             return self._send(200, {"ok": True, "added": n})
+        m = re.fullmatch(r"/api/worker/([0-9a-f]+)/status", path)
+        if m:
+            if not self._worker_authed():
+                return self._send(401, {"error": "worker token 无效"})
+            jid = m.group(1)
+            row = get_job(jid)
+            if not row:
+                return self._send(404, {"error": "任务不存在"})
+            return self._send(200, {"status": row["status"], "cancelled": row["status"] == "cancelled"})
         m = re.fullmatch(r"/api/worker/([0-9a-f]+)/heartbeat", path)
         if m:
             if not self._worker_authed():
@@ -774,7 +808,9 @@ class Handler(BaseHTTPRequestHandler):
             if not row:
                 return self._send(404, {"error": "任务不存在"})
             if row["status"] != "transcribing":
-                return self._send(409, {"error": f"任务状态已变为 {row['status']}"})
+                return self._send(409, {"error": f"任务状态已变为 {row['status']}",
+                                        "status": row["status"],
+                                        "cancelled": row["status"] == "cancelled"})
             cfg = load_config()
             lease = float(cfg.get("lease_seconds") or 300)
             now = time.time()
@@ -789,6 +825,8 @@ class Handler(BaseHTTPRequestHandler):
             row = get_job(jid)
             if not row:
                 return self._send(404, {"error": "任务不存在"})
+            if row["status"] == "cancelled":
+                return self._send(409, {"error": "任务已取消，结果不再接收", "cancelled": True})
             body = self._json_body()
             transcript = (body.get("transcript") or "").strip()
             if not transcript:
@@ -972,6 +1010,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, {
             "job": job,
             "lease_seconds": lease,
+            "cancel_check_seconds": int(cfg.get("cancel_check_seconds") or 5),
             "gemini": {
                 "api_key": g.get("api_key", ""),
                 "model": g.get("model", "gemini-2.5-flash"),

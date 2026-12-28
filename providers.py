@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import json
 import os
+import http.client
 import random
+import socket
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -17,6 +20,84 @@ GEMINI_BASE = os.environ.get("GEMINI_BASE_URL", "https://generativelanguage.goog
 
 # 这些状态码值得重试：限流、超时、网关/上游临时故障
 RETRY_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 520, 521, 522, 524, 529}
+
+
+class Cancelled(RuntimeError):
+    """任务被用户取消，立刻中止（不重试）。"""
+
+
+_cancel_check = None
+_active_lock = threading.Lock()
+_active_responses = set()
+_active_sockets = set()
+
+
+def _track(resp):
+    with _active_lock:
+        _active_responses.add(resp)
+
+
+def _untrack(resp):
+    with _active_lock:
+        _active_responses.discard(resp)
+
+
+class _TrackedHTTPConnection(http.client.HTTPConnection):
+    def connect(self):
+        super().connect()
+        with _active_lock:
+            _active_sockets.add(self.sock)
+
+
+class _TrackedHTTPSConnection(http.client.HTTPSConnection):
+    def connect(self):
+        super().connect()
+        with _active_lock:
+            _active_sockets.add(self.sock)
+
+
+class _HTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_TrackedHTTPConnection, req)
+
+
+class _HTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_TrackedHTTPSConnection, req, context=self._context)
+
+
+def abort_active():
+    """取消时调用：shutdown 所有在途 socket，让阻塞的 connect/read 立刻抛错返回。"""
+    with _active_lock:
+        socks = list(_active_sockets)
+        _active_sockets.clear()
+        resps = list(_active_responses)
+        _active_responses.clear()
+    for sock in socks:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            sock.close()
+        except Exception:  # noqa: BLE001
+            pass
+    for r in resps:
+        try:
+            r.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def set_cancel_check(fn):
+    """worker 注册一个「是否已取消」的回调；retry 的等待期间也会检查。"""
+    global _cancel_check
+    _cancel_check = fn
+
+
+def check_cancel():
+    if _cancel_check and _cancel_check():
+        raise Cancelled("任务已取消")
 
 
 class ProviderError(RuntimeError):
@@ -34,9 +115,12 @@ def _open(method, url, headers=None, body=None, timeout=60):
     req = urllib.request.Request(url, data=body, method=method)
     for k, v in (headers or {}).items():
         req.add_header(k, v)
-    opener = urllib.request.build_opener()  # 默认带 ProxyHandler(getproxies())，吃环境变量
+    # 带 socket 跟踪的 opener：取消时能 shutdown 在途连接
+    opener = urllib.request.build_opener(_HTTPHandler, _HTTPSHandler)
     try:
-        return opener.open(req, timeout=timeout)
+        resp = opener.open(req, timeout=timeout)
+        _track(resp)
+        return resp
     except urllib.error.HTTPError as e:
         try:
             detail = e.read(4000).decode("utf-8", "replace")
@@ -58,7 +142,12 @@ def _open(method, url, headers=None, body=None, timeout=60):
 
 
 def _json(resp):
-    raw = resp.read()
+    try:
+        raw = resp.read()
+    except (OSError, ValueError) as e:
+        raise ProviderError(f"连接被中止: {e}", retryable=True) from None
+    finally:
+        _untrack(resp)
     try:
         return json.loads(raw.decode("utf-8"))
     except Exception:
@@ -70,14 +159,18 @@ def _post_json(url, payload, headers=None, timeout=120):
     h = {"Content-Type": "application/json"}
     h.update(headers or {})
     resp = _open("POST", url, h, json.dumps(payload).encode("utf-8"), timeout)
-    with resp:
-        return _json(resp)
+    try:
+        with resp:
+            return _json(resp)
+    finally:
+        _untrack(resp)
 
 
 def retry(fn, attempts=5, base=2.0, cap=60.0, label="", log=None):
     """对可重试的 ProviderError 做指数退避重试。"""
     last = None
     for i in range(attempts):
+        check_cancel()
         try:
             return fn()
         except ProviderError as e:
@@ -89,7 +182,11 @@ def retry(fn, attempts=5, base=2.0, cap=60.0, label="", log=None):
                 wait = max(wait, min(e.retry_after, cap))
             if log:
                 log(f"{label} 第 {i + 1} 次失败（{e}），{wait:.1f}s 后重试")
-            time.sleep(wait)
+            # 等待期间也要能立刻响应取消
+            end = time.time() + wait
+            while time.time() < end:
+                check_cancel()
+                time.sleep(min(0.5, max(0.0, end - time.time())))
     raise last
 
 

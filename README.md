@@ -207,6 +207,9 @@ Zenmux、OpenRouter、Kouri Ai 这三家都同时支持 O/A/G 三种格式，所
 - **浅色模式**：默认跟随系统 `prefers-color-scheme`，侧栏底部 `◐` 按钮可手动切换并记住选择。
 - **首页**：打开就是上传区（点击或拖拽）、粘贴文字稿入口和最近任务列表，不用先点侧栏；
   点任务进详情，左上角 `←` 返回首页。
+- **停止任务**：任务详情页的「停止」按钮会把任务标记为已取消；worker 每 `cancel_check_seconds`（默认 5 秒）
+  问一次服务器，发现取消就 shutdown 在途连接、立刻中止，不重试、不写回结果。已取消的任务不会再被领取，
+  原始文件还在的话可以重新排队。**「删除」只是删记录**，不会中止 worker 正在跑的调用——要停请先点「停止」。
 - **实时日志**：任务详情页有「实时日志」面板，worker 每 1.5 秒把过程日志推给服务器
   （下载进度、切分结果、第几段、每次重试、每段用时），网页每 3 秒增量拉取；
   30 秒没有新日志时 worker 会补一条「仍在处理中…（已用时 X 分 Y 秒）」，不会再出现「转写中但什么都不知道」。
@@ -225,6 +228,7 @@ Zenmux、OpenRouter、Kouri Ai 这三家都同时支持 O/A/G 三种格式，所
 | POST | `/api/jobs` | multipart 上传（字段 `file`、`title`） |
 | GET | `/api/jobs/<id>` | 任务详情（含文字稿、总结） |
 | POST | `/api/jobs/<id>/summarize` | 重新总结，可带 `format`/`model`/`base_url` 覆盖 |
+| POST | `/api/jobs/<id>/cancel` | 停止任务（worker 会中止在途请求） |
 | POST | `/api/jobs/<id>/retry` | 重新排队转写（原文件还在时） |
 | GET | `/api/jobs/<id>/export` | 导出 Markdown |
 | DELETE | `/api/jobs/<id>` | 删除任务 |
@@ -234,6 +238,7 @@ Zenmux、OpenRouter、Kouri Ai 这三家都同时支持 O/A/G 三种格式，所
 | GET | `/api/worker/file/<id>` | worker 下载原文件 |
 | GET | `/api/jobs/<id>/logs?after=<id>` | 任务实时日志（增量拉取） |
 | POST | `/api/worker/<id>/log` | worker 推日志条目 |
+| GET | `/api/worker/<id>/status` | worker 查任务是否被取消 |
 | POST | `/api/worker/<id>/heartbeat` | worker 续租（转写期间定期调用） |
 | POST | `/api/worker/<id>/result` | worker 交文字稿 |
 | POST | `/api/worker/<id>/fail` | worker 报失败 |

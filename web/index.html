@@ -147,6 +147,7 @@
         <button class="btn btn-sm btn-outline-secondary hidden" id="btnRetry"><i data-lucide="refresh-cw"></i><span>重新转写</span></button>
         <button class="btn btn-sm btn-outline-primary hidden" id="btnSummarize"><i data-lucide="sparkles"></i><span>总结</span></button>
         <button class="btn btn-sm btn-outline-secondary hidden" id="btnExport"><i data-lucide="download"></i><span>导出 Markdown</span></button>
+        <button class="btn btn-sm btn-outline-warning hidden" id="btnCancel"><i data-lucide="square"></i><span>停止</span></button>
         <button class="btn btn-sm btn-outline-danger hidden" id="btnDelete"><i data-lucide="trash-2"></i><span>删除</span></button>
       </div>
     </div>
@@ -269,9 +270,10 @@ $('#sidebar').addEventListener('hidden.bs.offcanvas', () => {
 
 /* ---------------- 任务列表 ---------------- */
 const STATUS = { uploaded: '待转写', transcribing: '转写中', transcribed: '已转写',
-                 summarizing: '总结中', done: '已完成', failed: '失败' };
+                 summarizing: '总结中', done: '已完成', failed: '失败', cancelled: '已取消' };
 const PILL = { uploaded: 'text-bg-warning', transcribing: 'text-bg-primary', transcribed: 'text-bg-success',
-               summarizing: 'text-bg-primary', done: 'text-bg-success', failed: 'text-bg-danger' };
+               summarizing: 'text-bg-primary', done: 'text-bg-success', failed: 'text-bg-danger',
+               cancelled: 'text-bg-secondary' };
 function setPill(status){
   const p = $('#statusPill');
   p.className = 'pill badge ' + (status ? (PILL[status] || 'text-bg-secondary') : 'text-bg-secondary');
@@ -331,7 +333,7 @@ function showHome() {
   $('#title').textContent = 'Scribe';
   setPill(null);
   $('#btnHome').classList.add('hidden');
-  ['#btnRetry','#btnSummarize','#btnExport','#btnDelete'].forEach(x => $(x).classList.add('hidden'));
+  ['#btnRetry','#btnSummarize','#btnExport','#btnDelete','#btnCancel'].forEach(x => $(x).classList.add('hidden'));
   renderHome();
   closeDrawer();
 }
@@ -530,6 +532,7 @@ function renderJob() {
   $('#btnSummarize').classList.toggle('hidden', !j.has_transcript);
   $('#btnExport').classList.toggle('hidden', !(j.has_transcript || j.has_summary));
   $('#btnDelete').classList.remove('hidden');
+  $('#btnCancel').classList.toggle('hidden', !(j.status === 'uploaded' || j.status === 'transcribing' || j.status === 'summarizing'));
 
   const info = el('div', 'meta small text-body-secondary mb-3');
   const bits = [];
@@ -553,6 +556,9 @@ function renderJob() {
 
   if (j.status === 'uploaded') {
     c.appendChild(el('div', 'empty text-center text-body-secondary my-5', '等待 worker 领取任务…（worker 需要在能访问 Google 的机器上运行）'));
+  }
+  if (j.status === 'cancelled') {
+    c.appendChild(el('div', 'empty text-center text-body-secondary my-5', '任务已取消。worker 会在几秒内停止处理。'));
   }
   if (j.status === 'transcribing') {
     c.appendChild(el('div', 'empty text-center text-body-secondary my-5', j.lease_expired
@@ -598,8 +604,19 @@ function renderJob() {
   icons();
 }
 
+$('#btnCancel').onclick = async () => {
+  if (!state.current) return;
+  if (!confirm('停止这个任务？正在进行的转写会被中止。')) return;
+  try {
+    await api('/api/jobs/' + state.current.id + '/cancel', { method: 'POST' });
+    toast('已取消', 'ok');
+    await refreshCurrent();
+    await refreshJobs();
+  } catch (e) { toast(e.message, 'err'); }
+};
+
 $('#btnDelete').onclick = async () => {
-  if (!state.current || !confirm('删除这个任务？文字稿和总结都会一起删掉。')) return;
+  if (!state.current || !confirm('删除这个任务？文字稿和总结都会一起删掉。\n（正在转写的任务请先点「停止」，删除不会中止 worker 的调用）')) return;
   try {
     await api('/api/jobs/' + state.current.id, { method: 'DELETE' });
     toast('已删除', 'ok');
@@ -744,7 +761,7 @@ function renderSettings() {
   c.innerHTML = '';
   $('#title').textContent = '设置';
   setPill(null);
-  ['#btnRetry','#btnSummarize','#btnExport','#btnDelete'].forEach(x => $(x).classList.add('hidden'));
+  ['#btnRetry','#btnSummarize','#btnExport','#btnDelete','#btnCancel'].forEach(x => $(x).classList.add('hidden'));
 
   /* Gemini */
   const g = s.gemini;
@@ -896,6 +913,8 @@ python3 worker.py`;
   b3.appendChild(field('任务保留天数', keep, '超过天数的任务（含文字稿）会被清理。'));
   const lease = input('number', s.lease_seconds);
   b3.appendChild(field('任务租约（秒）', lease, 'worker 领取任务后多久没心跳就视为掉线、任务自动重排。默认 300。'));
+  const cancelCheck = input('number', s.cancel_check_seconds);
+  b3.appendChild(field('取消检查间隔（秒）', cancelCheck, 'worker 多久问一次服务器「任务是不是被取消了」。默认 5，越小停止越快。'));
   card3.appendChild(b3);
   c.appendChild(card3);
 
@@ -918,6 +937,7 @@ python3 worker.py`;
       delete_after_transcribe: delCb.checked,
       keep_days: Number(keep.value) || 30,
       lease_seconds: Number(lease.value) || 300,
+      cancel_check_seconds: Number(cancelCheck.value) || 5,
     };
     try {
       state.settings = await api('/api/settings', { method: 'POST',

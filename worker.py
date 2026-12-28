@@ -63,6 +63,46 @@ _log_lock = threading.Lock()
 _log_state = {"jid": None, "buf": [], "thread": None, "last_push": 0.0, "started": 0.0}
 
 
+# ---------------------------------------------------------------- 取消
+_cancel = {"flag": False, "jid": None, "interval": 5.0}
+
+
+def is_cancelled():
+    return bool(_cancel["flag"])
+
+
+def _cancel_watcher():
+    """转写期间每 N 秒问一次服务器：这个任务是不是被取消了。"""
+    while True:
+        time.sleep(_cancel["interval"])
+        jid = _cancel["jid"]
+        if not jid or _cancel["flag"]:
+            continue
+        try:
+            d = _req("GET", f"/api/worker/{jid}/status", timeout=15)
+        except Exception:  # noqa: BLE001
+            continue
+        if d.get("cancelled"):
+            _cancel["flag"] = True
+            log("检测到任务已被取消，正在中止…")
+            providers.abort_active()
+
+
+def start_cancel_watch(jid, interval=5.0):
+    _cancel["jid"] = jid
+    _cancel["flag"] = False
+    _cancel["interval"] = max(1.0, float(interval or 5.0))
+    providers.set_cancel_check(is_cancelled)
+    t = threading.Thread(target=_cancel_watcher, daemon=True)
+    t.start()
+
+
+def stop_cancel_watch():
+    _cancel["jid"] = None
+    _cancel["flag"] = False
+    providers.set_cancel_check(None)
+
+
 def log(msg):
     print(f"{time.strftime('%H:%M:%S')} {msg}", flush=True)
     with _log_lock:
@@ -187,6 +227,18 @@ class Heartbeat(threading.Thread):
         while not self.stop_evt.wait(self.interval):
             try:
                 _req("POST", f"/api/worker/{self.jid}/heartbeat", timeout=30)
+            except RuntimeError as e:
+                if "HTTP 409" in str(e):
+                    # 任务状态变了（可能是被取消）
+                    try:
+                        d = _req("GET", f"/api/worker/{self.jid}/status", timeout=15)
+                        if d.get("cancelled"):
+                            _cancel["flag"] = True
+                            log(f"[{self.jid}] 检测到任务已被取消，正在中止…")
+                            return
+                    except Exception:  # noqa: BLE001
+                        pass
+                log(f"[{self.jid}] 心跳失败（不影响转写）：{e}")
             except Exception as e:  # noqa: BLE001
                 log(f"[{self.jid}] 心跳失败（不影响转写）：{e}")
 
@@ -220,6 +272,8 @@ def download_file(job, dest_dir, attempts=8):
                 next_mark = 0.25
                 with open(dest, mode) as f:
                     while True:
+                        if is_cancelled():
+                            raise providers.Cancelled("任务已取消")
                         chunk = resp.read(1024 * 256)
                         if not chunk:
                             break
@@ -533,6 +587,8 @@ def transcribe_file(path, mime, gemini, work_dir):
     prev_tail = ""
     t_start = time.time()
     for i, part in enumerate(parts):
+        if is_cancelled():
+            raise providers.Cancelled("任务已取消")
         part_mime = mime if part == path else "audio/mp4"
         offset = segments[i][0] if i < len(segments) else 0.0
         chunk_prompt = build_chunk_prompt(prompt, i, len(parts), prev_tail,
@@ -545,6 +601,8 @@ def transcribe_file(path, mime, gemini, work_dir):
         seen_speakers.update(speakers_in(text))
         prev_tail = text[-context_chars:] if context_chars > 0 else ""
         log(f"  片段 {i + 1}/{len(parts)} 完成（{len(text)} 字，累计 {time.time() - t_start:.0f}s）")
+        if is_cancelled():
+            raise providers.Cancelled("任务已取消")
     used_style = (metas[-1].get("style") if metas else style) or style
     return join_chunks(texts), {
         "style": used_style,
@@ -578,6 +636,13 @@ def push_result(jid, transcript, meta, attempts=20):
                 pass
             return True
         except RuntimeError as e:
+            if "HTTP 409" in str(e) and "取消" in str(e):
+                log(f"[{jid}] 任务已取消，丢弃结果")
+                try:
+                    spool_path(jid).unlink()
+                except OSError:
+                    pass
+                return False
             if "HTTP 4" in str(e) and "HTTP 429" not in str(e):
                 log(f"[{jid}] 服务器拒收结果：{e}")
                 return False
@@ -607,13 +672,14 @@ def flush_spool():
 # ---------------------------------------------------------------- 任务处理
 
 
-def handle_job(job, gemini, lease_seconds=300):
+def handle_job(job, gemini, lease_seconds=300, cancel_check_seconds=5):
     jid = job["id"]
     work_dir = Path(tempfile.mkdtemp(prefix=f"scribe-{jid}-", dir=os.environ.get("SCRIBE_WORK_TMP") or None))
     # 心跳间隔取租约的 1/3，保证租约不会因为心跳太慢而过期
     hb = Heartbeat(jid, interval=max(5.0, min(60.0, float(lease_seconds) / 3)))
     hb.start()
     start_job_log(jid)
+    start_cancel_watch(jid, cancel_check_seconds)
     try:
         log(f"[{jid}] 下载 {job.get('filename')} ({job.get('size')} bytes)")
         path = download_file(job, work_dir)
@@ -621,6 +687,8 @@ def handle_job(job, gemini, lease_seconds=300):
         log(f"[{jid}] 转写中（{mime}）…")
         t0 = time.time()
         text, meta = transcribe_file(path, mime, gemini, work_dir)
+        if is_cancelled():
+            raise providers.Cancelled("任务已取消")
         meta["elapsed_seconds"] = round(time.time() - t0, 1)
         meta["worker_id"] = WORKER_ID
 
@@ -632,6 +700,8 @@ def handle_job(job, gemini, lease_seconds=300):
             log(f"[{jid}] 已送达")
         else:
             log(f"[{jid}] 结果留在本地 spool，下次启动会补推")
+    except providers.Cancelled:
+        log(f"[{jid}] 已取消，停止处理")
     except Exception as e:  # noqa: BLE001
         log(f"[{jid}] 失败：{e}")
         try:
@@ -641,6 +711,7 @@ def handle_job(job, gemini, lease_seconds=300):
         except Exception as e2:  # noqa: BLE001
             log(f"[{jid}] 上报失败也失败了：{e2}")
     finally:
+        stop_cancel_watch()
         stop_job_log()
         hb.stop()
         shutil.rmtree(work_dir, ignore_errors=True)
@@ -704,7 +775,8 @@ def main():
                 return 0
             time.sleep(POLL_SECONDS)
             continue
-        handle_job(job, data.get("gemini") or {}, data.get("lease_seconds") or 300)
+        handle_job(job, data.get("gemini") or {}, data.get("lease_seconds") or 300,
+                   data.get("cancel_check_seconds") or 5)
         if args.once:
             return 0
 
