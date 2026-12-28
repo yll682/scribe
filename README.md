@@ -162,7 +162,17 @@ python3 test_resilience.py # 链路抖动：重试、断点续传、租约回收
 ## 第三方 Gemini 兼容平台
 
 除了官方 Gemini，也可以填第三方平台（Zenmux、OpenRouter、Kouri Ai 等）的地址、Key 和模型名
-（例如 `gemini-3.8-flash`）。设置页「接口方式」有四种：
+（例如 `gemini-3.8-flash`）。设置页「服务商」是下拉预设，选一个会自动填 Base URL：
+
+| 预设 | Base URL |
+| --- | --- |
+| Google 官方 | 留空（默认官方地址） |
+| Zenmux | `https://zenmux.ai/api/v1` |
+| OpenRouter | `https://openrouter.ai/api/v1` |
+| Kouri Ai | `https://api.kourichat.com/v1` |
+| 自定义… | 自己填任意兼容地址 |
+
+转写和总结两个卡片都有这个预设下拉。设置页「接口方式」有四种：
 
 | 方式 | 说明 |
 | --- | --- |

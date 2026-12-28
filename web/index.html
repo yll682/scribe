@@ -90,6 +90,7 @@
   .field input[type=text],.field input[type=password],.field input[type=number],.field textarea,.field select{
     width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 10px;outline:none}
   .field input:focus,.field textarea:focus,.field select:focus{border-color:var(--accent)}
+  .field input:disabled,.field textarea:disabled,.field select:disabled{opacity:.55;cursor:not-allowed}
   .field textarea{resize:vertical;min-height:80px;line-height:1.6}
   .field .hint{font-size:11px;color:var(--dim);margin-top:4px}
   .row{display:flex;gap:12px} .row > *{flex:1}
@@ -642,6 +643,34 @@ function textarea(value, rows) {
   return t;
 }
 
+/* 第三方网关预设：选一个就自动填 Base URL；也可以选「自定义」自己填 */
+const GATEWAY_PRESETS = [
+  { id: 'official', label: 'Google 官方', base: '' },
+  { id: 'zenmux', label: 'Zenmux', base: 'https://zenmux.ai/api/v1' },
+  { id: 'openrouter', label: 'OpenRouter', base: 'https://openrouter.ai/api/v1' },
+  { id: 'kouri', label: 'Kouri Ai', base: 'https://api.kourichat.com/v1' },
+  { id: 'custom', label: '自定义…', base: null },
+];
+
+function presetForBase(base) {
+  const b = (base || '').trim().replace(/\/+$/, '');
+  if (!b) return 'official';
+  const hit = GATEWAY_PRESETS.find(p => p.base && p.base.replace(/\/+$/, '') === b);
+  return hit ? hit.id : 'custom';
+}
+
+function gatewaySelect(currentBase, onPick) {
+  const sel = el('select');
+  const cur = presetForBase(currentBase);
+  GATEWAY_PRESETS.forEach(p => {
+    const o = el('option', '', p.label); o.value = p.id;
+    if (p.id === cur) o.selected = true;
+    sel.appendChild(o);
+  });
+  sel.onchange = () => onPick(sel.value);
+  return sel;
+}
+
 function renderSettings() {
   const s = state.settings;
   const c = $('#content');
@@ -659,9 +688,17 @@ function renderSettings() {
   b1.appendChild(field('API Key', gKey, '留空表示不修改；Key 存在服务器数据库里，不会回传给浏览器。'));
   const gModel = input('text', g.model, 'gemini-2.5-flash');
   const gBase = input('text', g.base_url, '留空 = 官方 https://generativelanguage.googleapis.com');
+  const gPreset = gatewaySelect(g.base_url, id => {
+    const p = GATEWAY_PRESETS.find(x => x.id === id);
+    if (p && p.base !== null) gBase.value = p.base;
+    gBase.disabled = (id !== 'custom');
+    if (id === 'custom') gBase.focus();
+  });
+  gBase.disabled = (presetForBase(g.base_url) !== 'custom');
+  b1.appendChild(field('服务商', gPreset, '选一个预设会自动填 Base URL；选「自定义」可以填任意兼容地址。'));
   const row1 = el('div', 'row');
   row1.appendChild(field('模型', gModel));
-  row1.appendChild(field('Base URL（可选）', gBase));
+  row1.appendChild(field('Base URL', gBase));
   b1.appendChild(row1);
 
   // 接口方式（下拉选项框）
@@ -727,6 +764,14 @@ function renderSettings() {
     'Zenmux / OpenRouter / Kouri Ai 这类网关三种格式都支持，选「自动」即可；也可以手动指定。'));
 
   const mBase = input('text', m.base_url, 'https://api.deepseek.com/v1');
+  const mPreset = gatewaySelect(m.base_url, id => {
+    const p = GATEWAY_PRESETS.find(x => x.id === id);
+    if (p && p.base !== null) mBase.value = p.base;
+    mBase.disabled = (id !== 'custom');
+    if (id === 'custom') mBase.focus();
+  });
+  mBase.disabled = (presetForBase(m.base_url) !== 'custom');
+  b2.appendChild(field('服务商', mPreset, '和转写用同一批预设；选「自定义」可以填任意兼容地址（如 DeepSeek）。'));
   b2.appendChild(field('Base URL', mBase, 'OpenAI 格式填到 /v1 即可；Anthropic 格式填到域名即可（会自动补 /v1/messages）。'));
   const mKey = input('password', m.api_key, 'sk-...');
   const mModel = input('text', m.model, 'deepseek-chat');
