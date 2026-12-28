@@ -4,7 +4,21 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" id="themeColor" content="#212529">
+<meta name="color-scheme" content="light dark">
 <title>Scribe · 转写与总结</title>
+<script>
+/* 首屏前定主题：避免浅色用户先看到一帧深色（浏览器界面也跟着闪） */
+(function () {
+  try {
+    var saved = localStorage.getItem('scribe-theme');
+    var t = (saved === 'light' || saved === 'dark') ? saved
+      : (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+    document.documentElement.setAttribute('data-bs-theme', t);
+    var m = document.getElementById('themeColor');
+    if (m) m.setAttribute('content', t === 'light' ? '#ffffff' : '#212529');
+  } catch (e) {}
+})();
+</script>
 <link rel="stylesheet" href="/static/vendor/bootstrap.min.css">
 <style>
   /* 组件样式全部来自 Bootstrap 5；这里只留布局和主题微调 */
