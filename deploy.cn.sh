@@ -160,6 +160,10 @@ do_install_worker() {
         install_deps
         create_user
         setup_code
+    else
+        # 已经有代码：也要拉一次最新代码，否则 worker 会一直停在旧版本
+        info "检测到已有代码，先更新到最新版本..."
+        setup_code
     fi
 
     local port; port=$(grep "^SCRIBE_PORT=" "$APP_DIR/.env" 2>/dev/null | cut -d= -f2 || echo "$DEFAULT_PORT")

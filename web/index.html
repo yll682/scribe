@@ -497,7 +497,9 @@ function renderLogs() {
           + '如果一直没人领：确认 worker 在运行、worker token 与设置页一致。';
       } else if (j.status === 'transcribing') {
         hint = 'worker 已领取任务（' + (j.worker_id || '未知') + '），但还没上报日志。'
-          + '可能是 worker 版本较旧，重启 worker 即可看到详细日志。';
+          + (j.worker_version
+            ? '可能是 worker 版本较旧，重启 worker 即可看到详细日志。'
+            : 'worker 版本未知（旧版，建议更新），更新后重启 worker 即可看到详细日志。');
       } else if (j.status === 'cancelled') {
         hint = '任务已取消。';
       } else if (j.status === 'failed') {
@@ -558,6 +560,9 @@ function renderJob() {
   if (j.size) bits.push(fmtSize(j.size));
   if (j.mime) bits.push(j.mime);
   if (j.file_deleted) bits.push('原始文件已删除');
+  if (j.worker_id) {
+    bits.push(j.worker_version ? ('worker v' + j.worker_version) : 'worker 版本未知（旧版，建议更新）');
+  }
   info.textContent = bits.join(' · ');
   c.appendChild(info);
 

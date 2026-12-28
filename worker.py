@@ -52,9 +52,13 @@ SERVER = os.environ.get("SCRIBE_SERVER", "http://127.0.0.1:8787").rstrip("/")
 TOKEN = os.environ.get("SCRIBE_WORKER_TOKEN", "")
 POLL_SECONDS = float(os.environ.get("SCRIBE_POLL_SECONDS", "5"))
 WORKER_ID = os.environ.get("SCRIBE_WORKER_ID") or f"{socket.gethostname()}-{os.getpid()}"
-WORKER_VERSION = "1.3"
+WORKER_VERSION = "1.4"
 SPOOL_DIR = Path(os.environ.get("SCRIBE_SPOOL")
                  or Path(os.environ.get("SCRIBE_WORK_TMP") or tempfile.gettempdir()) / "scribe-spool")
+
+# 当前任务是自己第几次领取（服务端 /next 返回的 attempts）。
+# 所有 worker 请求都带上它，服务端据此判断「我是不是已经不是持有者了」。
+_attempt = {"value": None}
 
 
 # ---------------------------------------------------------------- 实时日志
@@ -82,6 +86,12 @@ def _cancel_watcher():
         try:
             d = _req("GET", f"/api/worker/{jid}/status", timeout=15)
         except Exception:  # noqa: BLE001
+            continue
+        if d.get("stale"):
+            # 任务已经被别的 worker 重新领取：停手，别再重复计费
+            _cancel["flag"] = True
+            log("任务已被重新领取，停止本次处理以免重复计费")
+            providers.abort_active()
             continue
         if d.get("cancelled"):
             _cancel["flag"] = True
@@ -184,6 +194,8 @@ def stop_job_log():
 def _req(method, path, data=None, headers=None, timeout=120):
     url = SERVER + path
     h = {"X-Worker-Token": TOKEN, "X-Worker-Id": WORKER_ID, "X-Worker-Version": WORKER_VERSION}
+    if _attempt["value"] is not None:
+        h["X-Worker-Attempt"] = str(_attempt["value"])
     h.update(headers or {})
     req = urllib.request.Request(url, data=data, method=method, headers=h)
     try:
@@ -218,16 +230,52 @@ def _req_retry(method, path, data=None, headers=None, timeout=120, attempts=8, l
 class Heartbeat(threading.Thread):
     """转写期间定期续租，避免任务被当成掉线回收。"""
 
-    def __init__(self, jid, interval=60):
+    def __init__(self, jid, interval=60, attempt=None):
         super().__init__(daemon=True)
         self.jid = jid
         self.interval = interval
+        self.attempt = attempt
         self.stop_evt = threading.Event()
+        self.fail_count = 0
+        self.use_get = False
 
-    def run(self):
-        while not self.stop_evt.wait(self.interval):
+    # ---- 单次心跳
+
+    def _path(self):
+        p = f"/api/worker/{self.jid}/heartbeat"
+        if self.attempt is not None:
+            p += f"?attempt={self.attempt}"
+        return p
+
+    def _beat_once(self):
+        """发一次心跳。POST 带 JSON body（空 body 的 POST 容易被反代/网关拒掉）；
+        连续失败 3 次后改用 GET。"""
+        path = self._path()
+        if self.use_get:
+            return _req("GET", path, timeout=30)
+        return _req("POST", path, data=b"{}",
+                    headers={"Content-Type": "application/json"}, timeout=30)
+
+    def _note_failure(self, err):
+        """心跳失败：第 1 次失败和之后每 5 次失败各记一条日志，别刷屏。"""
+        self.fail_count += 1
+        if self.fail_count == 1 or self.fail_count % 5 == 0:
+            log(f"[{self.jid}] 心跳失败第 {self.fail_count} 次（不影响转写）：{err}")
+        if self.fail_count >= 3 and not self.use_get:
+            self.use_get = True
+            log(f"[{self.jid}] 心跳连续失败 {self.fail_count} 次，改用 GET 心跳")
+
+    def _handle_stale(self):
+        """服务端说我已经不是任务持有者了（任务被别人重新领取）→ 停止本次处理。"""
+        log(f"[{self.jid}] 任务已被重新领取，停止本次处理以免重复计费")
+        _cancel["flag"] = True
+        providers.abort_active()
+
+    def _beat(self):
+        """一次心跳：失败立刻重试一次（间隔 2s）。返回 True 表示成功。"""
+        for i in range(2):
             try:
-                _req("POST", f"/api/worker/{self.jid}/heartbeat", timeout=30)
+                d = self._beat_once()
             except RuntimeError as e:
                 if "HTTP 409" in str(e):
                     # 任务状态变了（可能是被取消）
@@ -236,12 +284,33 @@ class Heartbeat(threading.Thread):
                         if d.get("cancelled"):
                             _cancel["flag"] = True
                             log(f"[{self.jid}] 检测到任务已被取消，正在中止…")
-                            return
+                            providers.abort_active()
+                            return True
                     except Exception:  # noqa: BLE001
                         pass
-                log(f"[{self.jid}] 心跳失败（不影响转写）：{e}")
+                if i == 0:
+                    time.sleep(2)
+                    continue
+                self._note_failure(e)
+                return False
             except Exception as e:  # noqa: BLE001
-                log(f"[{self.jid}] 心跳失败（不影响转写）：{e}")
+                if i == 0:
+                    time.sleep(2)
+                    continue
+                self._note_failure(e)
+                return False
+            self.fail_count = 0
+            if isinstance(d, dict) and d.get("stale"):
+                self._handle_stale()
+                return True
+            return True
+        return False
+
+    def run(self):
+        while not self.stop_evt.wait(self.interval):
+            self._beat()
+            if _cancel["flag"]:
+                return
 
     def stop(self):
         self.stop_evt.set()
@@ -740,11 +809,14 @@ def flush_spool():
 # ---------------------------------------------------------------- 任务处理
 
 
-def handle_job(job, gemini, lease_seconds=300, cancel_check_seconds=5):
+def handle_job(job, gemini, lease_seconds=300, cancel_check_seconds=5, attempt=None):
     jid = job["id"]
+    if attempt is None:
+        attempt = job.get("attempts")
+    _attempt["value"] = attempt
     work_dir = Path(tempfile.mkdtemp(prefix=f"scribe-{jid}-", dir=os.environ.get("SCRIBE_WORK_TMP") or None))
     # 心跳间隔取租约的 1/3，保证租约不会因为心跳太慢而过期
-    hb = Heartbeat(jid, interval=max(5.0, min(60.0, float(lease_seconds) / 3)))
+    hb = Heartbeat(jid, interval=max(5.0, min(60.0, float(lease_seconds) / 3)), attempt=attempt)
     hb.start()
     start_job_log(jid)
     start_cancel_watch(jid, cancel_check_seconds)
@@ -782,6 +854,7 @@ def handle_job(job, gemini, lease_seconds=300, cancel_check_seconds=5):
         stop_cancel_watch()
         stop_job_log()
         hb.stop()
+        _attempt["value"] = None
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
@@ -844,7 +917,7 @@ def main():
             time.sleep(POLL_SECONDS)
             continue
         handle_job(job, data.get("gemini") or {}, data.get("lease_seconds") or 300,
-                   data.get("cancel_check_seconds") or 5)
+                   data.get("cancel_check_seconds") or 5, attempt=job.get("attempts"))
         if args.once:
             return 0
 

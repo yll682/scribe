@@ -124,7 +124,8 @@ def init_db():
                 lease_until REAL DEFAULT 0,
                 worker_id TEXT,
                 attempts INTEGER DEFAULT 0,
-                heartbeat REAL DEFAULT 0
+                heartbeat REAL DEFAULT 0,
+                worker_version TEXT
             );
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
@@ -147,7 +148,8 @@ def init_db():
         c.commit()
         cols = {r[1] for r in c.execute("PRAGMA table_info(jobs)").fetchall()}
         for name, decl in (("lease_until", "REAL DEFAULT 0"), ("worker_id", "TEXT"),
-                           ("attempts", "INTEGER DEFAULT 0"), ("heartbeat", "REAL DEFAULT 0")):
+                           ("attempts", "INTEGER DEFAULT 0"), ("heartbeat", "REAL DEFAULT 0"),
+                           ("worker_version", "TEXT")):
             if name not in cols:
                 c.execute(f"ALTER TABLE jobs ADD COLUMN {name} {decl}")
         c.commit()
@@ -240,6 +242,7 @@ def job_row_to_dict(row, with_text=True):
         "last_log_at": last_log_ts(row["id"]),
         "heartbeat": row["heartbeat"] or 0,
         "worker_id": row["worker_id"] or "",
+        "worker_version": row["worker_version"] or "",
     }
     if with_text:
         d["transcript"] = row["transcript"] or ""
@@ -311,6 +314,67 @@ def get_logs(jid, after=0, limit=500):
 def last_log_ts(jid):
     row = db().execute("SELECT MAX(ts) AS t FROM job_logs WHERE job_id=?", (jid,)).fetchone()
     return row["t"] if row and row["t"] else None
+
+
+# ---------------------------------------------------------------- 租约
+
+
+def _lease_seconds(cfg=None):
+    cfg = cfg or load_config()
+    return float(cfg.get("lease_seconds") or 300)
+
+
+def _is_stale_holder(row, worker_id=None, attempt=None):
+    """调用方是不是已经不是这个任务的持有者了。
+
+    worker_id 对不上，或者任务已经被领取了更多次（attempts > 调用方的 attempt），
+    都说明任务被别的 worker 重新领取了。
+    """
+    if row["status"] != "transcribing":
+        return False
+    cur_wid = row["worker_id"] or ""
+    if worker_id and cur_wid and worker_id != cur_wid:
+        return True
+    if attempt is not None:
+        try:
+            if int(row["attempts"] or 0) > int(attempt):
+                return True
+        except (TypeError, ValueError):
+            pass
+    return False
+
+
+def _touch_lease(jid, worker_id=None, attempt=None):
+    """worker 的任何活动（心跳 / 推日志 / 查状态）都顺手续租。
+
+    任务还在 transcribing 且调用方仍是持有者时，刷新 lease_until 与 heartbeat。
+    返回 (row, stale)：row 为 None 表示任务不存在。
+    """
+    now = time.time()
+    lease = _lease_seconds()
+    with _lock:
+        row = get_job(jid)
+        if not row:
+            return None, False
+        stale = _is_stale_holder(row, worker_id, attempt)
+        if row["status"] == "transcribing" and not stale:
+            db().execute(
+                "UPDATE jobs SET lease_until=?, heartbeat=?, updated_at=? WHERE id=?",
+                (now + lease, now, now, jid),
+            )
+            db().commit()
+            row = get_job(jid)
+    return row, stale
+
+
+def lease_payload(row, stale, lease=None):
+    """心跳 / 日志 / 状态接口统一带的租约信息。"""
+    return {
+        "attempts": int(row["attempts"] or 0),
+        "worker_id": row["worker_id"] or "",
+        "lease_seconds": float(lease if lease is not None else _lease_seconds()),
+        "stale": bool(stale),
+    }
 
 
 def delete_job(jid):
@@ -577,6 +641,47 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _worker_holder(self, qs=None):
+        """调用方自报的身份：worker id + 这是它第几次领取（attempt）。
+
+        attempt 可以放在查询参数 ?attempt=N，也可以放在请求头 X-Worker-Attempt。
+        """
+        wid = self.headers.get("X-Worker-Id") or ""
+        raw = None
+        if qs:
+            raw = (qs.get("attempt") or [None])[0]
+        if raw in (None, ""):
+            raw = self.headers.get("X-Worker-Attempt")
+        attempt = None
+        if raw not in (None, ""):
+            try:
+                attempt = int(str(raw).strip())
+            except (TypeError, ValueError):
+                attempt = None
+        return wid, attempt
+
+    def _worker_heartbeat(self, jid, qs=None):
+        """心跳：续租 + 告诉 worker 它是不是已经丢了任务。"""
+        wid, attempt = self._worker_holder(qs)
+        row, stale = _touch_lease(jid, wid, attempt)
+        if not row:
+            return self._send(404, {"error": "任务不存在"})
+        cfg = load_config()
+        lease = float(cfg.get("lease_seconds") or 300)
+        if row["status"] != "transcribing":
+            return self._send(409, {"error": f"任务状态已变为 {row['status']}",
+                                    "status": row["status"],
+                                    "cancelled": row["status"] == "cancelled",
+                                    **lease_payload(row, stale, lease)})
+        now = time.time()
+        # 旧版 worker 不会推日志：服务端在心跳时补一条，保证页面不是「暂无日志」
+        # （已经丢了任务的旧 worker 不再补，免得页面显示「心跳正常」误导）
+        last = last_log_ts(jid)
+        if not stale and (last is None or now - last > 60):
+            add_logs(jid, [{"ts": now, "msg": "worker 心跳正常，正在处理（worker 未上报详细日志，可能是旧版本）"}])
+        return self._send(200, {"ok": True, "lease_until": now + lease,
+                                **lease_payload(row, stale, lease)})
+
     # ---- 路由
 
     def do_GET(self):
@@ -641,10 +746,17 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             if not self._worker_authed():
                 return self._send(401, {"error": "worker token 无效"})
-            row = get_job(m.group(1))
+            wid, attempt = self._worker_holder(qs)
+            row, stale = _touch_lease(m.group(1), wid, attempt)
             if not row:
                 return self._send(404, {"error": "任务不存在"})
-            return self._send(200, {"status": row["status"], "cancelled": row["status"] == "cancelled"})
+            return self._send(200, {"status": row["status"], "cancelled": row["status"] == "cancelled",
+                                    **lease_payload(row, stale)})
+        m = re.fullmatch(r"/api/worker/([0-9a-f]+)/heartbeat", path)
+        if m:
+            if not self._worker_authed():
+                return self._send(401, {"error": "worker token 无效"})
+            return self._worker_heartbeat(m.group(1), qs)
 
         return self._send(404, {"error": "not found"})
 
@@ -654,6 +766,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
 
         if path == "/api/login":
             body = self._json_body()
@@ -787,41 +900,30 @@ class Handler(BaseHTTPRequestHandler):
             if not self._worker_authed():
                 return self._send(401, {"error": "worker token 无效"})
             jid = m.group(1)
-            if not get_job(jid):
+            wid, attempt = self._worker_holder(qs)
+            row, stale = _touch_lease(jid, wid, attempt)
+            if not row:
                 return self._send(404, {"error": "任务不存在"})
             body = self._json_body()
-            n = add_logs(jid, body.get("entries") or [])
-            return self._send(200, {"ok": True, "added": n})
+            # 已经丢了任务的 worker 推来的日志不再收（页面会混进旧进程的进度）
+            n = 0 if stale else add_logs(jid, body.get("entries") or [])
+            return self._send(200, {"ok": True, "added": n, **lease_payload(row, stale)})
         m = re.fullmatch(r"/api/worker/([0-9a-f]+)/status", path)
         if m:
             if not self._worker_authed():
                 return self._send(401, {"error": "worker token 无效"})
             jid = m.group(1)
-            row = get_job(jid)
+            wid, attempt = self._worker_holder(qs)
+            row, stale = _touch_lease(jid, wid, attempt)
             if not row:
                 return self._send(404, {"error": "任务不存在"})
-            return self._send(200, {"status": row["status"], "cancelled": row["status"] == "cancelled"})
+            return self._send(200, {"status": row["status"], "cancelled": row["status"] == "cancelled",
+                                    **lease_payload(row, stale)})
         m = re.fullmatch(r"/api/worker/([0-9a-f]+)/heartbeat", path)
         if m:
             if not self._worker_authed():
                 return self._send(401, {"error": "worker token 无效"})
-            jid = m.group(1)
-            row = get_job(jid)
-            if not row:
-                return self._send(404, {"error": "任务不存在"})
-            if row["status"] != "transcribing":
-                return self._send(409, {"error": f"任务状态已变为 {row['status']}",
-                                        "status": row["status"],
-                                        "cancelled": row["status"] == "cancelled"})
-            cfg = load_config()
-            lease = float(cfg.get("lease_seconds") or 300)
-            now = time.time()
-            update_job(jid, lease_until=now + lease, heartbeat=now)
-            # 旧版 worker 不会推日志：服务端在心跳时补一条，保证页面不是「暂无日志」
-            last = last_log_ts(jid)
-            if last is None or now - last > 60:
-                add_logs(jid, [{"ts": now, "msg": "worker 心跳正常，正在处理（worker 未上报详细日志，可能是旧版本）"}])
-            return self._send(200, {"ok": True, "lease_until": now + lease})
+            return self._worker_heartbeat(m.group(1), qs)
 
         m = re.fullmatch(r"/api/worker/([0-9a-f]+)/result", path)
         if m:
@@ -1001,13 +1103,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"job": None})
             wid = self.headers.get("X-Worker-Id") or "worker"
             wver = self.headers.get("X-Worker-Version") or ""
+            reclaimed = row["status"] == "transcribing"
+            prev_wid = row["worker_id"] or ""
             db().execute(
                 "UPDATE jobs SET status='transcribing', updated_at=?, lease_until=?, "
-                "worker_id=?, attempts=COALESCE(attempts,0)+1, heartbeat=? WHERE id=?",
-                (now, now + lease, wid, now, row["id"]),
+                "worker_id=?, attempts=COALESCE(attempts,0)+1, heartbeat=?, worker_version=? "
+                "WHERE id=?",
+                (now, now + lease, wid, now, wver, row["id"]),
             )
             db().commit()
             row = get_job(row["id"])
+        if reclaimed:
+            add_logs(row["id"], [{"ts": now, "msg":
+                f"上一次领取（{prev_wid or '未知'}）的租约已过期，任务被重新领取"
+                "（worker 掉线，或心跳请求没送到服务端）"}])
         add_logs(row["id"], [{"ts": now, "msg": f"worker 已领取任务（{wid}{'，v' + wver if wver else ''}，第 {row['attempts']} 次）"}])
         cfg = load_config()
         g = cfg["gemini"]
@@ -1018,6 +1127,7 @@ class Handler(BaseHTTPRequestHandler):
             "mime": row["mime"],
             "size": row["size"],
             "file_url": f"/api/worker/file/{row['id']}",
+            "attempts": int(row["attempts"] or 0),
         }
         return self._send(200, {
             "job": job,
