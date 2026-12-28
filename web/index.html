@@ -26,6 +26,7 @@
   }
   *{box-sizing:border-box}
   html,body{margin:0;height:100%}
+  @supports (height:100dvh){ #app{height:100dvh} #login{height:100dvh} }
   body{background:var(--bg);color:var(--text);font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
   button,input,textarea,select{font:inherit;color:inherit}
   a{color:var(--accent)}
@@ -62,7 +63,10 @@
 
   main{display:flex;flex-direction:column;min-width:0;min-height:0}
   .topbar{display:flex;align-items:center;gap:10px;padding:14px 20px;border-bottom:1px solid var(--line)}
-  .topbar h2{margin:0;font-size:16px;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .topbar h2{margin:0;font-size:16px;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .titlewrap{display:flex;align-items:center;gap:8px;flex:1;min-width:0}
+  .actions{display:flex;gap:8px;align-items:center;flex:0 0 auto}
+  #statusPill:empty{display:none}
   .content{flex:1;overflow:auto;padding:20px}
   .empty{color:var(--dim);text-align:center;margin-top:80px}
 
@@ -133,10 +137,17 @@
     .backdrop{display:block;position:fixed;inset:0;background:var(--shadow);z-index:55;opacity:0;
               pointer-events:none;transition:opacity .2s}
     .backdrop.show{opacity:1;pointer-events:auto}
-    .menu-btn{display:inline-flex;align-items:center;justify-content:center;min-width:34px;padding:6px 8px}
-    .topbar{flex-wrap:wrap;padding:10px 12px;gap:8px}
+    .menu-btn{display:inline-flex;align-items:center;justify-content:center;min-width:36px;min-height:36px;padding:6px 8px}
+    .topbar{flex-wrap:wrap;padding:10px 12px;gap:8px;row-gap:8px}
     .topbar h2{font-size:15px;flex:1 1 auto;min-width:0}
-    .topbar .btn.sm{padding:5px 10px}
+    .titlewrap{flex:1 1 0;min-width:0}
+    #statusPill{flex:0 0 auto;white-space:nowrap}
+    #btnHome{min-width:36px;min-height:36px}
+    /* 操作按钮单独一行，横向可滑动，不再把标题挤成两行 */
+    .actions{flex:1 1 100%;overflow-x:auto;gap:6px;padding-bottom:2px;
+             -webkit-overflow-scrolling:touch;scrollbar-width:none}
+    .actions::-webkit-scrollbar{display:none}
+    .actions .btn{flex:0 0 auto;min-height:36px;padding:6px 12px;font-size:13px}
     .content{padding:12px}
     .card > .body{padding:12px}
     .row{flex-direction:column;gap:0}
@@ -147,6 +158,14 @@
     .toast{left:12px;right:12px;bottom:12px;max-width:none}
     .hero h1{font-size:19px}
     .dropzone-big{padding:30px 16px}
+    /* 分段选择器换行，不再撑破卡片 */
+    .seg{display:flex;flex-wrap:wrap;width:100%;max-width:100%}
+    .seg button{flex:1 1 auto;min-height:36px;padding:8px 10px;font-size:13px;white-space:nowrap}
+    .field{min-width:0}
+    .field input,.field textarea,.field select{min-width:0;max-width:100%}
+    .pastebox summary{padding:8px 0;min-height:36px;display:flex;align-items:center}
+    .btn.sm{min-height:34px}
+    .card > header .btn.sm{min-height:32px}
   }
 </style>
 </head>
@@ -184,12 +203,16 @@
     <div class="topbar">
       <button class="btn sm menu-btn" id="btnMenu" aria-label="菜单">☰</button>
       <button class="btn sm hidden" id="btnHome" title="返回首页">←</button>
-      <h2 id="title">Scribe</h2>
-      <span id="statusPill"></span>
-      <button class="btn sm hidden" id="btnRetry">重新转写</button>
-      <button class="btn sm hidden" id="btnSummarize">总结</button>
-      <button class="btn sm hidden" id="btnExport">导出 Markdown</button>
-      <button class="btn sm danger hidden" id="btnDelete">删除</button>
+      <div class="titlewrap">
+        <h2 id="title">Scribe</h2>
+        <span class="pill" id="statusPill"></span>
+      </div>
+      <div class="actions">
+        <button class="btn sm hidden" id="btnRetry">重新转写</button>
+        <button class="btn sm hidden" id="btnSummarize">总结</button>
+        <button class="btn sm hidden" id="btnExport">导出 Markdown</button>
+        <button class="btn sm danger hidden" id="btnDelete">删除</button>
+      </div>
     </div>
     <div class="content" id="content"></div>
   </main>
@@ -641,23 +664,21 @@ function renderSettings() {
   row1.appendChild(field('Base URL（可选）', gBase));
   b1.appendChild(row1);
 
-  // 接口方式
-  const styleWrap = el('div', 'field');
-  styleWrap.appendChild(el('label', '', '接口方式'));
-  const styleSeg = el('div', 'seg');
-  let gStyle = g.api_style || 'auto';
-  const STYLES = [['auto', '自动'], ['gemini', 'Gemini 原生'], ['gemini-inline', 'Gemini 内联'], ['openai', 'OpenAI 兼容'], ['anthropic', 'Anthropic 兼容']];
-  const styleBtns = STYLES.map(([val, label]) => {
-    const b = el('button', gStyle === val ? 'on' : '', label);
-    b.type = 'button';
-    b.onclick = () => { gStyle = val; styleBtns.forEach(x => x.className = ''); b.className = 'on'; };
-    styleSeg.appendChild(b);
-    return b;
+  // 接口方式（下拉选项框）
+  const styleSel = el('select');
+  [['auto', '自动（按地址猜，失败自动换格式）'],
+   ['gemini', 'Gemini 原生（Files API）'],
+   ['gemini-inline', 'Gemini 内联（inline_data）'],
+   ['openai', 'OpenAI 兼容（input_audio）'],
+   ['anthropic', 'Anthropic 兼容（audio block）']].forEach(([v, label]) => {
+    const o = el('option', '', label); o.value = v;
+    if ((g.api_style || 'auto') === v) o.selected = true;
+    styleSel.appendChild(o);
   });
-  styleWrap.appendChild(styleSeg);
-  styleWrap.appendChild(el('div', 'hint',
+  let gStyle = g.api_style || 'auto';
+  styleSel.onchange = () => { gStyle = styleSel.value; };
+  b1.appendChild(field('接口方式', styleSel,
     '自动：官方地址走 Files API；第三方地址（Zenmux / OpenRouter / Kouri Ai 等）按地址猜一种格式，失败时自动换其他格式（O/A/G）重试。'));
-  b1.appendChild(styleWrap);
 
   const gInline = input('number', g.max_inline_mb);
   b1.appendChild(field('内联音频上限（MB）', gInline, '第三方平台把音频 base64 塞进请求体，单段超过这个大小会报错，默认 15。'));
@@ -691,18 +712,19 @@ function renderSettings() {
   card2.appendChild(el('header', '', '总结模型'));
   const b2 = el('div', 'body');
 
-  const segWrap = el('div', 'field');
-  segWrap.appendChild(el('label', '', '接口格式'));
-  const seg = el('div', 'seg');
-  const bOpenai = el('button', m.format === 'openai' ? 'on' : '', 'OpenAI Chat Completions');
-  const bAnthropic = el('button', m.format === 'anthropic' ? 'on' : '', 'Anthropic Messages');
-  bOpenai.type = bAnthropic.type = 'button';
-  let fmt = m.format;
-  bOpenai.onclick = () => { fmt = 'openai'; bOpenai.className = 'on'; bAnthropic.className = ''; };
-  bAnthropic.onclick = () => { fmt = 'anthropic'; bAnthropic.className = 'on'; bOpenai.className = ''; };
-  seg.appendChild(bOpenai); seg.appendChild(bAnthropic);
-  segWrap.appendChild(seg);
-  b2.appendChild(segWrap);
+  const fmtSel = el('select');
+  [['auto', '自动（按地址猜，失败自动换格式）'],
+   ['openai', 'OpenAI Chat Completions'],
+   ['anthropic', 'Anthropic Messages'],
+   ['gemini', 'Gemini generateContent']].forEach(([v, label]) => {
+    const o = el('option', '', label); o.value = v;
+    if ((m.format || 'openai') === v) o.selected = true;
+    fmtSel.appendChild(o);
+  });
+  let fmt = m.format || 'openai';
+  fmtSel.onchange = () => { fmt = fmtSel.value; };
+  b2.appendChild(field('接口格式', fmtSel,
+    'Zenmux / OpenRouter / Kouri Ai 这类网关三种格式都支持，选「自动」即可；也可以手动指定。'));
 
   const mBase = input('text', m.base_url, 'https://api.deepseek.com/v1');
   b2.appendChild(field('Base URL', mBase, 'OpenAI 格式填到 /v1 即可；Anthropic 格式填到域名即可（会自动补 /v1/messages）。'));

@@ -35,6 +35,9 @@ class Mock(BaseHTTPRequestHandler):
 
         if self.path.endswith("/messages"):
             content = body["messages"][0]["content"]
+            if isinstance(content, str):
+                return self._send(200, {"content": [{"type": "text", "text": "Anthropic 格式总结成功。"}],
+                                        "stop_reason": "end_turn", "usage": {"input_tokens": 10}})
             audio = [c for c in content if c.get("type") == "audio"]
             assert audio, [c.get("type") for c in content]
             src = audio[0]["source"]
@@ -59,6 +62,10 @@ class Mock(BaseHTTPRequestHandler):
         if ":generateContent" in self.path:
             parts = body["contents"][0]["parts"]
             inline = [p for p in parts if "inline_data" in p]
+            if not inline:
+                # 总结请求（纯文本）
+                return self._send(200, {"candidates": [{"content": {"parts": [{"text": "Gemini 格式总结成功。"}]},
+                                                         "finishReason": "STOP"}]})
             assert inline, "应该用 inline_data"
             assert len(inline[0]["inline_data"]["data"]) > 100
             # 第三方端点不该收到 thinkingConfig
@@ -183,6 +190,34 @@ def main():
         assert job["transcript_meta"]["style"] in ("gemini-inline", "anthropic", "gemini"), job["transcript_meta"]
         print("格式自动回退 OK →", job["transcript_meta"]["style"])
         globals()["reject_openai"] = False
+
+        # ---- 2d) 总结：Gemini 原生格式
+        req("POST", f"/api/jobs/{jid}/retry", headers=H)
+        cfg["gemini"]["base_url"] = MOCK
+        cfg["gemini"]["api_style"] = "gemini-inline"
+        cfg["summary"] = {"format": "gemini", "base_url": MOCK, "api_key": "k", "model": "gemini-3.8-flash",
+                          "auto": False}
+        req("POST", "/api/settings", json.dumps(cfg).encode(), {**H, "Content-Type": "application/json"})
+        out = subprocess.run([sys.executable, str(REPO / "worker.py"), "--once"], env=wenv,
+                             capture_output=True, text=True, timeout=180)
+        assert out.returncode == 0
+        code, body, _ = req("POST", f"/api/jobs/{jid}/summarize", b"{}",
+                            {**H, "Content-Type": "application/json"})
+        assert code == 200, (code, body)
+        assert "Gemini 格式总结成功" in json.loads(body)["summary"], body
+        print("总结 Gemini 格式 OK")
+
+        # ---- 2e) 总结：自动格式 + 被拒后回退
+        cfg["summary"] = {"format": "auto", "base_url": MOCK + "/v1", "api_key": "k",
+                          "model": "gemini-3.8-flash", "auto": False}
+        req("POST", "/api/settings", json.dumps(cfg).encode(), {**H, "Content-Type": "application/json"})
+        globals()["reject_openai"] = True
+        code, body, _ = req("POST", f"/api/jobs/{jid}/summarize", b"{}",
+                            {**H, "Content-Type": "application/json"})
+        globals()["reject_openai"] = False
+        assert code == 200, (code, body)
+        assert "总结成功" in json.loads(body)["summary"], body
+        print("总结自动回退 OK")
 
         # ---- 3) 自动识别：第三方地址 + 非 /v1 结尾 → gemini-inline
         import importlib

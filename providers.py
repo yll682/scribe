@@ -463,16 +463,93 @@ def anthropic_messages(base_url, api_key, model, system, user, max_tokens=4096, 
     return retry(attempt, attempts=4, base=2.0, label="总结(Anthropic)", log=log)
 
 
+# ---------------------------------------------------------------- 总结：Gemini 原生
+
+
+def _gemini_url(base_url, model):
+    url = (base_url or GEMINI_BASE).rstrip("/")
+    if url.endswith(":generateContent"):
+        return url
+    if "/models/" in url:
+        return url + ":generateContent"
+    return f"{url}/v1beta/models/{model}:generateContent"
+
+
+def gemini_chat(base_url, api_key, model, system, user, max_tokens=4096, timeout=600, log=None):
+    """用 Gemini 原生 generateContent 做总结（第三方 Gemini 兼容网关也可用）。"""
+    url = _gemini_url(base_url, model)
+    payload = {
+        "contents": [{"role": "user", "parts": [{"text": user}]}],
+        "generationConfig": {"temperature": 0.3, "maxOutputTokens": max_tokens},
+    }
+    if system:
+        payload["systemInstruction"] = {"parts": [{"text": system}]}
+    headers = {"x-goog-api-key": api_key}
+
+    def attempt():
+        data = _post_json(url, payload, headers, timeout)
+        cands = data.get("candidates") or []
+        if not cands:
+            raise ProviderError(f"Gemini 总结没有返回候选: {json.dumps(data)[:500]}", retryable=True)
+        cand = cands[0]
+        parts = (cand.get("content") or {}).get("parts") or []
+        text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+        if not text.strip():
+            raise ProviderError(f"Gemini 总结返回空文本（finishReason={cand.get('finishReason')}）", retryable=True)
+        return text.strip(), {"model": model, "usage": data.get("usageMetadata"),
+                              "finish_reason": cand.get("finishReason")}
+
+    return retry(attempt, attempts=4, base=2.0, label="总结(Gemini)", log=log)
+
+
 # ---------------------------------------------------------------- 统一入口
 
 
-def summarize_once(cfg, system, user, max_tokens=4096, timeout=600, log=None):
-    """cfg: {format: openai|anthropic, base_url, api_key, model}"""
-    fmt = (cfg.get("format") or "openai").lower()
+SUMMARY_FORMATS = ("openai", "anthropic", "gemini")
+
+
+def _summarize_one(fmt, cfg, system, user, max_tokens, timeout, log):
     if fmt == "anthropic":
         return anthropic_messages(cfg.get("base_url"), cfg.get("api_key"), cfg.get("model"),
                                   system, user, max_tokens, timeout, log=log)
-    if fmt == "openai":
-        return openai_chat(cfg.get("base_url"), cfg.get("api_key"), cfg.get("model"),
+    if fmt == "gemini":
+        return gemini_chat(cfg.get("base_url"), cfg.get("api_key"), cfg.get("model"),
                            system, user, max_tokens, timeout, log=log)
-    raise ProviderError(f"不支持的总结接口格式: {fmt}")
+    return openai_chat(cfg.get("base_url"), cfg.get("api_key"), cfg.get("model"),
+                       system, user, max_tokens, timeout, log=log)
+
+
+def summarize_once(cfg, system, user, max_tokens=4096, timeout=600, log=None):
+    """cfg: {format: openai|anthropic|gemini|auto, base_url, api_key, model}
+
+    format=auto 时按 base_url 猜首选格式，被拒（400/404/405/415/422/501）就换其他格式重试。
+    """
+    fmt = (cfg.get("format") or "openai").lower()
+    if fmt == "auto":
+        base = (cfg.get("base_url") or "").rstrip("/")
+        if base.endswith("/messages") or "/anthropic" in base:
+            first = "anthropic"
+        elif base.endswith("/v1") or base.endswith("/chat/completions") or "openai" in base:
+            first = "openai"
+        elif "generativelanguage" in base or base.endswith("/v1beta"):
+            first = "gemini"
+        else:
+            first = "openai"
+        order = [first] + [f for f in SUMMARY_FORMATS if f != first]
+    else:
+        if fmt not in SUMMARY_FORMATS:
+            raise ProviderError(f"不支持的总结接口格式: {fmt}")
+        order = [fmt]
+
+    last = None
+    for i, f in enumerate(order):
+        try:
+            if i > 0 and log:
+                log(f"总结改用 {f} 格式重试…")
+            return _summarize_one(f, cfg, system, user, max_tokens, timeout, log)
+        except ProviderError as e:
+            last = e
+            if not e.retryable and e.status in (400, 404, 405, 415, 422, 501):
+                continue
+            raise
+    raise last

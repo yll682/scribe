@@ -101,7 +101,7 @@ python3 server.py --host 0.0.0.0 --port 8787
 首次打开网页 → 输入密码 → 进「设置」填：
 
 - **Gemini**：API Key、模型（默认 `gemini-2.5-flash`）、Base URL（可填第三方平台）、接口方式、转写提示词、分段长度
-- **总结模型**：接口格式（OpenAI Chat Completions / Anthropic Messages）、Base URL、API Key、模型名、提示词、是否自动总结
+- **总结模型**：接口格式（自动 / OpenAI Chat Completions / Anthropic Messages / Gemini generateContent）、Base URL、API Key、模型名、提示词、是否自动总结
 - **Worker**：页面会显示 token 和一条可直接复制的启动命令
 
 ### 2. Worker（能访问 Google 的机器）
@@ -174,6 +174,9 @@ python3 test_resilience.py # 链路抖动：重试、断点续传、租约回收
 
 Zenmux、OpenRouter、Kouri Ai 这三家都同时支持 O/A/G 三种格式，所以「自动」模式下如果首选格式被拒
 （400/404/405/415/422/501），会依次换其他格式重试，不需要手动选。
+
+**总结模型**同样支持这三种格式（OpenAI Chat Completions / Anthropic Messages / Gemini generateContent），
+设置页「接口格式」是下拉选项框，选「自动」时按 Base URL 猜首选、被拒后自动换格式重试。
 
 注意：
 
