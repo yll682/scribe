@@ -2,12 +2,14 @@
 <html lang="zh-CN" data-bs-theme="dark">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" id="themeColor" content="#212529">
 <title>Scribe · 转写与总结</title>
 <link rel="stylesheet" href="/static/vendor/bootstrap.min.css">
 <style>
   /* 组件样式全部来自 Bootstrap 5；这里只留布局和主题微调 */
   html,body{height:100%}
+  html{background-color:var(--bs-body-bg)}
   #app{display:grid;grid-template-columns:280px 1fr;height:100%}
   @supports (height:100dvh){ #app{height:100dvh} }
   main{display:flex;flex-direction:column;min-width:0;min-height:0}
@@ -62,6 +64,14 @@
   /* 纯图标按钮的最小点击区 */
   #btnHome,#btnMenu,#btnTheme{min-width:34px}
   #sidebar .btn-close{min-width:34px;min-height:34px;padding:.5rem;background-size:1rem}
+
+  /* 移动端沉浸：安全区留白（刘海/手势条），配合 theme-color 让浏览器界面跟页面同色 */
+  .topbar{padding-top:max(.5rem, env(safe-area-inset-top)) !important}
+  .content{padding-bottom:max(1rem, env(safe-area-inset-bottom)) !important}
+  .asidefoot{padding-bottom:max(.5rem, env(safe-area-inset-bottom)) !important}
+  #sidebar{padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}
+  #login{padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}
+  #toasts{padding-bottom:max(1rem, env(safe-area-inset-bottom)) !important}
 
   /* Worker Token 是长串，用等宽小字避免输入框内部横向滚动 */
   .form-control.font-monospace{font-size:.7rem}
@@ -204,6 +214,8 @@ function currentTheme(){
 }
 function applyTheme(t){
   document.documentElement.setAttribute('data-bs-theme', t);
+  const m = document.getElementById('themeColor');
+  if (m) m.setAttribute('content', t === 'light' ? '#ffffff' : '#212529');
   const b = $('#btnTheme');
   if (b) { b.innerHTML = ''; b.appendChild(icon(t === 'light' ? 'sun' : 'moon')); icons(); }
 }
