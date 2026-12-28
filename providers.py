@@ -100,6 +100,35 @@ def check_cancel():
         raise Cancelled("任务已取消")
 
 
+# 模型/网关把音频丢掉时，模型会回一句「没有检测到音频文件」之类的话。
+# 这种回复不能当文字稿收下，要当成失败（不可重试，让上层换一种格式重试）。
+_NO_AUDIO_PHRASES = (
+    "没有检测到", "未检测到", "没有收到", "未收到", "没有找到", "未找到",
+    "没有上传", "未上传", "没有附带", "未附带", "没有提供", "未提供",
+    "no audio", "no video", "no media", "didn't receive", "did not receive",
+    "haven't received", "have not received", "couldn't find", "could not find",
+    "no attachment", "please upload", "please provide", "please attach",
+)
+_MEDIA_WORDS = ("音频", "音视频", "视频", "audio", "video", "media", "附件", "attachment")
+
+
+def looks_like_no_audio(text):
+    """回复看起来像「我没收到音频」而不是文字稿。
+
+    只在回复很短、且同时出现「没收到」类措辞和「音频/视频」类词时才判定，
+    避免把正常文字稿里恰好出现的「没有收到…文件」误判。
+    """
+    t = (text or "").strip()
+    if not t or len(t) > 300:
+        return False
+    if "说话人" in t or t.count("\n") > 4:
+        return False
+    low = t.lower()
+    if not any(p in low for p in _NO_AUDIO_PHRASES):
+        return False
+    return any(w in low for w in _MEDIA_WORDS)
+
+
 class ProviderError(RuntimeError):
     def __init__(self, msg, status=None, retryable=False, retry_after=None):
         super().__init__(msg)
@@ -310,10 +339,10 @@ def gemini_transcribe(file_uri, mime, api_key, prompt, model="gemini-2.5-flash",
                       base=None, timeout=1800, max_output_tokens=65536, log=None):
     """调用 generateContent，返回 (text, meta)。带重试。"""
     base = (base or GEMINI_BASE).rstrip("/")
-    url = f"{base}/v1beta/models/{model}:generateContent?key={api_key}"
-    file_part = {"file_data": {"file_uri": file_uri}}
+    url = _gemini_url(base, model) + f"?key={api_key}"
+    file_part = {"fileData": {"fileUri": file_uri}}
     if mime:
-        file_part["file_data"]["mime_type"] = mime
+        file_part["fileData"]["mimeType"] = mime
     gen = {"temperature": 0, "maxOutputTokens": max_output_tokens}
     tc = _thinking_config(model, base)
     if tc:
@@ -323,8 +352,12 @@ def gemini_transcribe(file_uri, mime, api_key, prompt, model="gemini-2.5-flash",
         "generationConfig": gen,
     }
 
+    headers = {"x-goog-api-key": api_key}
+    if not _is_official(base):
+        headers["Authorization"] = f"Bearer {api_key}"
+
     def attempt():
-        data = _post_json(url, payload, timeout=timeout)
+        data = _post_json(url, payload, headers, timeout=timeout)
         cands = data.get("candidates") or []
         if not cands:
             raise ProviderError(f"Gemini 没有返回候选: {json.dumps(data.get('promptFeedback') or data)[:500]}",
@@ -335,6 +368,9 @@ def gemini_transcribe(file_uri, mime, api_key, prompt, model="gemini-2.5-flash",
         finish = cand.get("finishReason")
         if not text.strip():
             raise ProviderError(f"Gemini 返回空文本（finishReason={finish}）", retryable=True)
+        if looks_like_no_audio(text):
+            raise ProviderError(f"模型说没收到音频（网关可能丢掉了 fileData）: {text[:200]}",
+                                status=422, retryable=False)
         meta = {
             "model": model,
             "finish_reason": finish,
@@ -350,21 +386,25 @@ def gemini_transcribe_inline(audio_b64, mime, api_key, prompt, model="gemini-2.5
                              base=None, timeout=1800, max_output_tokens=65536, log=None):
     """把音频以 inline_data 直接塞进 generateContent（第三方 Gemini 兼容端点用）。"""
     base = (base or GEMINI_BASE).rstrip("/")
-    url = f"{base}/v1beta/models/{model}:generateContent?key={api_key}"
+    url = _gemini_url(base, model) + f"?key={api_key}"
     gen = {"temperature": 0, "maxOutputTokens": max_output_tokens}
     tc = _thinking_config(model, base)
     if tc:
         gen["thinkingConfig"] = tc
     payload = {
         "contents": [{"role": "user", "parts": [
-            {"inline_data": {"mime_type": mime, "data": audio_b64}},
+            {"inlineData": {"mimeType": mime, "data": audio_b64}},
             {"text": prompt},
         ]}],
         "generationConfig": gen,
     }
 
+    headers = {"x-goog-api-key": api_key}
+    if not _is_official(base):
+        headers["Authorization"] = f"Bearer {api_key}"
+
     def attempt():
-        data = _post_json(url, payload, timeout=timeout)
+        data = _post_json(url, payload, headers, timeout=timeout)
         cands = data.get("candidates") or []
         if not cands:
             raise ProviderError(f"Gemini 没有返回候选: {json.dumps(data.get('promptFeedback') or data)[:500]}",
@@ -375,6 +415,9 @@ def gemini_transcribe_inline(audio_b64, mime, api_key, prompt, model="gemini-2.5
         finish = cand.get("finishReason")
         if not text.strip():
             raise ProviderError(f"Gemini 返回空文本（finishReason={finish}）", retryable=True)
+        if looks_like_no_audio(text):
+            raise ProviderError(f"模型说没收到音频（网关可能丢掉了 inlineData）: {text[:200]}",
+                                status=422, retryable=False)
         return text.strip(), {
             "model": model, "finish_reason": finish,
             "truncated": finish == "MAX_TOKENS",
@@ -430,6 +473,9 @@ def openai_audio_transcribe(base_url, api_key, model, prompt, audio_b64, audio_f
             text = "".join(p.get("text", "") for p in text if isinstance(p, dict))
         if not text.strip():
             raise ProviderError(f"转写接口返回空内容: {json.dumps(data)[:500]}", retryable=True)
+        if looks_like_no_audio(text):
+            raise ProviderError(f"模型说没收到音频（网关可能丢掉了 input_audio）: {text[:200]}",
+                                status=422, retryable=False)
         meta = {
             "model": model,
             "usage": data.get("usage"),
@@ -469,6 +515,9 @@ def anthropic_audio_transcribe(base_url, api_key, model, prompt, audio_b64, medi
         text = "".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
         if not text.strip():
             raise ProviderError(f"Anthropic 兼容转写返回空内容: {json.dumps(data)[:500]}", retryable=True)
+        if looks_like_no_audio(text):
+            raise ProviderError(f"模型说没收到音频（网关可能丢掉了 audio block）: {text[:200]}",
+                                status=422, retryable=False)
         return text.strip(), {
             "model": model,
             "usage": data.get("usage"),
@@ -569,6 +618,8 @@ def _gemini_url(base_url, model):
         return url
     if "/models/" in url:
         return url + ":generateContent"
+    if url.endswith("/v1beta") or url.endswith("/v1"):
+        return f"{url}/models/{model}:generateContent"
     return f"{url}/v1beta/models/{model}:generateContent"
 
 

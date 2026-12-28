@@ -42,7 +42,8 @@ class Mock(BaseHTTPRequestHandler):
             return self._send(200, {"file": {"name": "files/abc", "uri": "https://x/files/abc", "state": "PROCESSING"}})
         if ":generateContent" in self.path:
             body = json.loads(raw)
-            assert body["contents"][0]["parts"][0]["file_data"]["file_uri"] == "https://x/files/abc"
+            fd = body["contents"][0]["parts"][0].get("fileData") or body["contents"][0]["parts"][0].get("file_data")
+            assert (fd.get("fileUri") or fd.get("file_uri")) == "https://x/files/abc"
             return self._send(200, {
                 "candidates": [{"content": {"parts": [{"text": "说话人1：这是测试文字稿。\n说话人2：收到。"}]},
                                 "finishReason": "STOP"}],

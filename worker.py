@@ -486,6 +486,40 @@ def join_chunks(texts):
     return out
 
 
+# 各家网关的三种协议地址不一样：用户只填了一个 base，换格式重试时要换成对应的地址。
+_GATEWAY_BASES = {
+    "zenmux.ai": {
+        "openai": "https://zenmux.ai/api/v1",
+        "anthropic": "https://zenmux.ai/api/anthropic",
+        "gemini": "https://zenmux.ai/api/vertex-ai",
+        "gemini-inline": "https://zenmux.ai/api/vertex-ai",
+    },
+    "openrouter.ai": {
+        "openai": "https://openrouter.ai/api/v1",
+        "anthropic": "https://openrouter.ai/api",
+        "gemini": "https://openrouter.ai/api/v1beta",
+        "gemini-inline": "https://openrouter.ai/api/v1beta",
+    },
+    "kourichat.com": {
+        "openai": "https://api.kourichat.com/v1",
+        "anthropic": "https://api.kourichat.com/v1",
+        "gemini": "https://api.kourichat.com",
+        "gemini-inline": "https://api.kourichat.com",
+    },
+}
+
+
+def style_base(style, base):
+    """把用户填的 base 换成该格式对应的地址（只对已知网关做映射，其他原样返回）。"""
+    b = (base or "").rstrip("/")
+    if not b:
+        return base
+    for host, table in _GATEWAY_BASES.items():
+        if host in b:
+            return table.get(style, b)
+    return b
+
+
 def transcribe_part(part, part_mime, gemini, api_key, base, model, prompt,
                     style, max_inline_mb, chunk_seconds, log):
     """转写单个片段。自动模式下如果首选接口失败，会依次换其他格式重试。"""
@@ -493,6 +527,7 @@ def transcribe_part(part, part_mime, gemini, api_key, base, model, prompt,
     if style not in candidates:
         candidates = [style] + candidates
     last_err = None
+    tried = []
     for idx, st in enumerate(candidates):
         try:
             if idx > 0:
@@ -506,14 +541,20 @@ def transcribe_part(part, part_mime, gemini, api_key, base, model, prompt,
             last_err = e
             # 只有「这个端点不认这种格式」才换格式；网络/限流类错误直接抛给上层重试
             if not e.retryable and e.status in (400, 404, 405, 415, 422, 501):
+                tried.append(f"{st}: {str(e)[:120]}")
                 log(f"  {st} 方式不被接受（{e.status}），换下一种")
                 continue
             raise
+    if tried:
+        raise providers.ProviderError(
+            "所有接口格式都没能拿到音频，可能是网关把音频块丢掉了，或者这个模型不支持音频输入。"
+            "已尝试：" + "；".join(tried), status=422, retryable=False)
     raise last_err
 
 
 def _transcribe_part_once(part, part_mime, api_key, base, model, prompt,
                           style, max_inline_mb, chunk_seconds, log):
+    base = style_base(style, base)
     if style == "gemini":
         info = providers.gemini_upload(str(part), part_mime, api_key,
                                        display_name=f"{part.name}", base=base, log=log)

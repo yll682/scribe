@@ -11,6 +11,7 @@ MOCK_PORT, SRV_PORT = 8794, 8795
 BASE, MOCK = f"http://127.0.0.1:{SRV_PORT}", f"http://127.0.0.1:{MOCK_PORT}"
 seen = []
 reject_openai = False
+drop_audio_openai = False
 
 
 class Mock(BaseHTTPRequestHandler):
@@ -49,6 +50,11 @@ class Mock(BaseHTTPRequestHandler):
         if self.path.endswith("/chat/completions"):
             if reject_openai:
                 return self._send(400, {"error": "input_audio not supported"})
+            if drop_audio_openai:
+                # 模拟网关把音频丢掉：模型只看到文字，回一句「没收到音频」
+                return self._send(200, {"choices": [{"message": {"content":
+                    "没有检测到你上传或附带的音视频文件。\n\n请直接发送需要转写的音视频文件，收到后我马上转写。"},
+                    "finish_reason": "stop"}]})
             content = body["messages"][0]["content"]
             kinds = [c.get("type") for c in content]
             assert "input_audio" in kinds, kinds
@@ -61,13 +67,13 @@ class Mock(BaseHTTPRequestHandler):
 
         if ":generateContent" in self.path:
             parts = body["contents"][0]["parts"]
-            inline = [p for p in parts if "inline_data" in p]
+            inline = [p for p in parts if "inlineData" in p or "inline_data" in p]
             if not inline:
                 # 总结请求（纯文本）
                 return self._send(200, {"candidates": [{"content": {"parts": [{"text": "Gemini 格式总结成功。"}]},
                                                          "finishReason": "STOP"}]})
-            assert inline, "应该用 inline_data"
-            assert len(inline[0]["inline_data"]["data"]) > 100
+            blob = inline[0].get("inlineData") or inline[0].get("inline_data")
+            assert len(blob["data"]) > 100
             # 第三方端点不该收到 thinkingConfig
             assert "thinkingConfig" not in body.get("generationConfig", {}), body["generationConfig"]
             return self._send(200, {"candidates": [{"content": {"parts": [{"text": "说话人1：内联转写成功。"}]},
@@ -218,6 +224,25 @@ def main():
         assert code == 200, (code, body)
         assert "总结成功" in json.loads(body)["summary"], body
         print("总结自动回退 OK")
+
+        # ---- 2f) 网关把音频丢掉（模型回「没收到音频」）→ 不能当文字稿收下，要换格式重试
+        req("POST", f"/api/jobs/{jid}/retry", headers=H)
+        cfg["gemini"]["base_url"] = MOCK + "/v1"
+        cfg["gemini"]["api_style"] = "auto"
+        cfg["summary"] = {"api_key": "", "auto": False}
+        req("POST", "/api/settings", json.dumps(cfg).encode(), {**H, "Content-Type": "application/json"})
+        globals()["drop_audio_openai"] = True
+        out = subprocess.run([sys.executable, str(REPO / "worker.py"), "--once"], env=wenv,
+                             capture_output=True, text=True, timeout=180)
+        globals()["drop_audio_openai"] = False
+        print(out.stdout[-900:] + out.stderr[-200:])
+        assert out.returncode == 0
+        code, body, _ = req("GET", f"/api/jobs/{jid}", headers=H)
+        job = json.loads(body)
+        assert job["status"] == "transcribed", job
+        assert "没收到音频" not in job["transcript"], job["transcript"]
+        assert job["transcript_meta"]["style"] != "openai", job["transcript_meta"]
+        print("丢音频检测 + 自动换格式 OK →", job["transcript_meta"]["style"])
 
         # ---- 3) 自动识别：第三方地址 + 非 /v1 结尾 → gemini-inline
         import importlib
