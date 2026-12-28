@@ -194,8 +194,6 @@ Zenmux、OpenRouter、Kouri Ai 这三家都同时支持 O/A/G 三种格式，所
 - 第三方端点不会收到 `thinkingConfig`（官方 2.5-flash 才发，避免第三方不认这个字段）。
 - 请求体用 camelCase 字段（`inlineData` / `fileData`），并同时带 `x-goog-api-key` 和 `Authorization: Bearer`
   （不同网关认的鉴权头不一样）。
-- **网关把音频丢掉的情况**：有些网关会静默丢弃音频块，模型只看到文字，于是回一句「没有检测到音频文件」。
-  这种回复会被识别为失败（不是文字稿），自动换下一种格式重试；全部格式都失败时任务报错并列出每种格式的原因。
 - 换格式重试时会自动换成该网关对应的地址（Zenmux 的 Anthropic 在 `/api/anthropic`、Gemini 在 `/api/vertex-ai`；
   OpenRouter 的 Anthropic 在 `/api`、Gemini 在 `/api/v1beta`），用户只需要填一个 Base URL。
 - 内联方式单段有大小上限（默认 15 MB，设置页可改）；超了会提示把「长音频分段长度」调小。

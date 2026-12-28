@@ -102,33 +102,6 @@ def check_cancel():
 
 # 模型/网关把音频丢掉时，模型会回一句「没有检测到音频文件」之类的话。
 # 这种回复不能当文字稿收下，要当成失败（不可重试，让上层换一种格式重试）。
-_NO_AUDIO_PHRASES = (
-    "没有检测到", "未检测到", "没有收到", "未收到", "没有找到", "未找到",
-    "没有上传", "未上传", "没有附带", "未附带", "没有提供", "未提供",
-    "no audio", "no video", "no media", "didn't receive", "did not receive",
-    "haven't received", "have not received", "couldn't find", "could not find",
-    "no attachment", "please upload", "please provide", "please attach",
-)
-_MEDIA_WORDS = ("音频", "音视频", "视频", "audio", "video", "media", "附件", "attachment")
-
-
-def looks_like_no_audio(text):
-    """回复看起来像「我没收到音频」而不是文字稿。
-
-    只在回复很短、且同时出现「没收到」类措辞和「音频/视频」类词时才判定，
-    避免把正常文字稿里恰好出现的「没有收到…文件」误判。
-    """
-    t = (text or "").strip()
-    if not t or len(t) > 300:
-        return False
-    if "说话人" in t or t.count("\n") > 4:
-        return False
-    low = t.lower()
-    if not any(p in low for p in _NO_AUDIO_PHRASES):
-        return False
-    return any(w in low for w in _MEDIA_WORDS)
-
-
 class ProviderError(RuntimeError):
     def __init__(self, msg, status=None, retryable=False, retry_after=None):
         super().__init__(msg)
@@ -368,9 +341,6 @@ def gemini_transcribe(file_uri, mime, api_key, prompt, model="gemini-2.5-flash",
         finish = cand.get("finishReason")
         if not text.strip():
             raise ProviderError(f"Gemini 返回空文本（finishReason={finish}）", retryable=True)
-        if looks_like_no_audio(text):
-            raise ProviderError(f"模型说没收到音频（网关可能丢掉了 fileData）: {text[:200]}",
-                                status=422, retryable=False)
         meta = {
             "model": model,
             "finish_reason": finish,
@@ -415,9 +385,6 @@ def gemini_transcribe_inline(audio_b64, mime, api_key, prompt, model="gemini-2.5
         finish = cand.get("finishReason")
         if not text.strip():
             raise ProviderError(f"Gemini 返回空文本（finishReason={finish}）", retryable=True)
-        if looks_like_no_audio(text):
-            raise ProviderError(f"模型说没收到音频（网关可能丢掉了 inlineData）: {text[:200]}",
-                                status=422, retryable=False)
         return text.strip(), {
             "model": model, "finish_reason": finish,
             "truncated": finish == "MAX_TOKENS",
@@ -473,9 +440,6 @@ def openai_audio_transcribe(base_url, api_key, model, prompt, audio_b64, audio_f
             text = "".join(p.get("text", "") for p in text if isinstance(p, dict))
         if not text.strip():
             raise ProviderError(f"转写接口返回空内容: {json.dumps(data)[:500]}", retryable=True)
-        if looks_like_no_audio(text):
-            raise ProviderError(f"模型说没收到音频（网关可能丢掉了 input_audio）: {text[:200]}",
-                                status=422, retryable=False)
         meta = {
             "model": model,
             "usage": data.get("usage"),
@@ -515,9 +479,6 @@ def anthropic_audio_transcribe(base_url, api_key, model, prompt, audio_b64, medi
         text = "".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
         if not text.strip():
             raise ProviderError(f"Anthropic 兼容转写返回空内容: {json.dumps(data)[:500]}", retryable=True)
-        if looks_like_no_audio(text):
-            raise ProviderError(f"模型说没收到音频（网关可能丢掉了 audio block）: {text[:200]}",
-                                status=422, retryable=False)
         return text.strip(), {
             "model": model,
             "usage": data.get("usage"),

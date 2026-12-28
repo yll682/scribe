@@ -527,7 +527,6 @@ def transcribe_part(part, part_mime, gemini, api_key, base, model, prompt,
     if style not in candidates:
         candidates = [style] + candidates
     last_err = None
-    tried = []
     for idx, st in enumerate(candidates):
         try:
             if idx > 0:
@@ -541,14 +540,9 @@ def transcribe_part(part, part_mime, gemini, api_key, base, model, prompt,
             last_err = e
             # 只有「这个端点不认这种格式」才换格式；网络/限流类错误直接抛给上层重试
             if not e.retryable and e.status in (400, 404, 405, 415, 422, 501):
-                tried.append(f"{st}: {str(e)[:120]}")
                 log(f"  {st} 方式不被接受（{e.status}），换下一种")
                 continue
             raise
-    if tried:
-        raise providers.ProviderError(
-            "所有接口格式都没能拿到音频，可能是网关把音频块丢掉了，或者这个模型不支持音频输入。"
-            "已尝试：" + "；".join(tried), status=422, retryable=False)
     raise last_err
 
 
