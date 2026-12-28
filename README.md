@@ -30,7 +30,46 @@
 | `test_e2e.py` | 端到端冒烟测试（假 Gemini + 假总结接口，不花钱） |
 | `test_resilience.py` | 链路抖动测试：重试、断点续传、租约回收、spool 补推 |
 
-## 部署
+## 一键部署（推荐）
+
+菜单式部署脚本，Debian / Ubuntu，root 运行：
+
+```bash
+# 国内线路（CNB）
+bash <(curl -fsSL https://cnb.cool/yll682/scribe/-/git/raw/master/deploy.cn.sh)
+
+# 国际线路（GitHub）
+bash <(curl -fsSL https://raw.githubusercontent.com/yll682/scribe/master/deploy.sh)
+```
+
+运行后出现菜单：
+
+```
+══════════════════════════════════════
+      Scribe · 部署管理
+══════════════════════════════════════
+
+  网站：● 未安装
+  Worker：● 未安装（可选，需要能访问 Google 的机器）
+
+  1) 安装 / 更新网站
+  2) 重启网站
+  3) 安装 / 更新 worker（本机，需能访问 Google）
+  4) 卸载
+  5) 退出
+```
+
+- **安装网站**：首次问监听端口（默认 `38522`）和网页访问密码（留空随机生成），之后全自动：
+  装 git/python3、建 `scribeapp` 系统用户、克隆到 `/opt/scribe`、写 `.env`、装 systemd 服务并开机自启。
+- **更新**：再运行选 1，拉最新代码并重启，`.env` 和数据库都不动。
+- **装 worker**：选 3，问网站地址 / Worker Token / Gemini Key / 代理（可留空），装成 `scribe-worker` 服务。
+  可以在网站同一台机器上装（地址填 `127.0.0.1:端口`），也可以在另一台能访问 Google 的机器上装
+  （地址填网站的公网地址，代理按需填）。
+- **卸载**：选 4，输入 `yes` 确认，删掉两个 systemd 服务、`/opt/scribe`（含数据库）、worker 配置和系统用户。
+
+装完用 Nginx / Caddy 反代到 `127.0.0.1:<端口>` 即可对外访问。
+
+## 手动部署
 
 ### 1. 服务器
 
