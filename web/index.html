@@ -96,6 +96,32 @@
   .toast.err{border-color:var(--err)} .toast.ok{border-color:var(--ok)}
   .pill{font-size:11px;padding:1px 7px;border-radius:99px;background:var(--panel2);border:1px solid var(--line);color:var(--dim)}
   code{background:var(--panel2);padding:1px 5px;border-radius:4px;font-size:12px}
+  /* 首页 */
+  .home{max-width:760px;margin:0 auto}
+  .hero h1{font-size:22px;margin:0 0 6px}
+  .hero p{color:var(--dim);margin:0 0 18px;font-size:13px}
+  .dropzone-big{border:2px dashed var(--line);border-radius:14px;padding:38px 20px;text-align:center;
+                cursor:pointer;transition:.15s;background:var(--panel)}
+  .dropzone-big:hover,.dropzone-big.drag{border-color:var(--accent);background:var(--drop)}
+  .dropzone-big .dz-icon{font-size:26px;line-height:1;margin-bottom:10px;color:var(--accent)}
+  .dropzone-big b{display:block;font-size:15px;margin-bottom:4px}
+  .dropzone-big span{color:var(--dim);font-size:12px}
+  .pastebox{margin-top:14px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+  .pastebox summary{cursor:pointer;color:var(--dim);font-size:13px;outline:none}
+  .pastebox textarea{width:100%;margin:10px 0;background:var(--panel2);border:1px solid var(--line);
+                     border-radius:8px;padding:10px;resize:vertical;min-height:110px;outline:none}
+  .pastebox textarea:focus{border-color:var(--accent)}
+  .recent h3{font-size:13px;color:var(--dim);font-weight:normal;margin:26px 0 10px}
+  .jobcards{display:flex;flex-direction:column;gap:8px}
+  .jobcard{display:flex;align-items:center;gap:10px;background:var(--panel);border:1px solid var(--line);
+           border-radius:10px;padding:12px 14px;cursor:pointer;transition:.15s}
+  .jobcard:hover{border-color:var(--accent);background:var(--hover)}
+  .jobcard .jc-main{flex:1;min-width:0}
+  .jobcard .jc-title{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .jobcard .jc-meta{font-size:12px;color:var(--dim);display:flex;gap:8px;align-items:center;margin-top:3px}
+  .jobcard .jc-arrow{color:var(--dim);font-size:16px}
+  .home-empty{color:var(--dim);font-size:13px;padding:14px 0}
+
   /* 移动端：侧栏变抽屉，顶栏按钮换行 */
   .menu-btn{display:none}
   .backdrop{display:none}
@@ -119,6 +145,8 @@
     .uploadzone{padding:18px 14px}
     .text{font-size:15px;line-height:1.8}
     .toast{left:12px;right:12px;bottom:12px;max-width:none}
+    .hero h1{font-size:19px}
+    .dropzone-big{padding:30px 16px}
   }
 </style>
 </head>
@@ -155,16 +183,15 @@
   <main>
     <div class="topbar">
       <button class="btn sm menu-btn" id="btnMenu" aria-label="菜单">☰</button>
-      <h2 id="title">选择一个任务</h2>
+      <button class="btn sm hidden" id="btnHome" title="返回首页">←</button>
+      <h2 id="title">Scribe</h2>
       <span id="statusPill"></span>
       <button class="btn sm hidden" id="btnRetry">重新转写</button>
       <button class="btn sm hidden" id="btnSummarize">总结</button>
       <button class="btn sm hidden" id="btnExport">导出 Markdown</button>
       <button class="btn sm danger hidden" id="btnDelete">删除</button>
     </div>
-    <div class="content" id="content">
-      <div class="empty">点左上角 ☰ 上传音频或视频，或者粘贴一段文字稿。</div>
-    </div>
+    <div class="content" id="content"></div>
   </main>
 </div>
 
@@ -208,7 +235,8 @@ $('#loginform').addEventListener('submit', async e => {
 function enterApp() {
   $('#login').classList.add('hidden');
   $('#app').classList.remove('hidden');
-  refreshJobs();
+  state.view = 'home';
+  refreshJobs().then(() => { if (state.view === 'home') renderHome(); });
   clearInterval(state.timer);
   state.timer = setInterval(() => {
     if (document.hidden) return;
@@ -254,8 +282,12 @@ const STATUS = { uploaded: '待转写', transcribing: '转写中', transcribed: 
 async function refreshJobs(quiet) {
   try {
     const d = await api('/api/jobs');
+    const sig = d.jobs.map(j => j.id + ':' + j.status + ':' + j.updated_at).join('|');
+    const changed = sig !== state.jobsSig;
     state.jobs = d.jobs;
+    state.jobsSig = sig;
     renderJobs();
+    if (changed && state.view === 'home') renderHome();
   } catch (e) { if (!quiet) toast(e.message, 'err'); }
 }
 
@@ -291,12 +323,114 @@ function fmtSize(n) {
   return (n / 1073741824).toFixed(2) + ' GB';
 }
 
+/* ---------------- 首页 ---------------- */
+function showHome() {
+  state.current = null;
+  state.view = 'home';
+  renderJobs();
+  $('#title').textContent = 'Scribe';
+  $('#statusPill').textContent = '';
+  $('#btnHome').classList.add('hidden');
+  ['#btnRetry','#btnSummarize','#btnExport','#btnDelete'].forEach(x => $(x).classList.add('hidden'));
+  renderHome();
+  closeDrawer();
+}
+
+function renderHome() {
+  const c = $('#content');
+  c.innerHTML = '';
+  const wrap = el('div', 'home');
+
+  const hero = el('div', 'hero');
+  hero.appendChild(el('h1', '', '上传音视频，转成文字稿'));
+  hero.appendChild(el('p', '', '支持音频和视频。转写完成后可以自动总结，也可以随时重新总结。'));
+  wrap.appendChild(hero);
+
+  // 上传区
+  const dz = el('div', 'dropzone-big');
+  dz.id = 'dropzoneBig';
+  dz.appendChild(el('div', 'dz-icon', '↑'));
+  dz.appendChild(el('b', '', '点击选择文件，或把文件拖到这里'));
+  dz.appendChild(el('span', '', '支持 mp3 / m4a / wav / mp4 / mov 等常见格式'));
+  const input = el('input');
+  input.type = 'file'; input.accept = 'audio/*,video/*'; input.className = 'hidden'; input.id = 'fileBig';
+  dz.appendChild(input);
+  dz.onclick = () => input.click();
+  input.onchange = e => { if (e.target.files[0]) upload(e.target.files[0]); e.target.value = ''; };
+  ['dragenter','dragover'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add('drag'); }));
+  ['dragleave','drop'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove('drag'); }));
+  dz.addEventListener('drop', e => { if (e.dataTransfer.files[0]) upload(e.dataTransfer.files[0]); });
+  wrap.appendChild(dz);
+
+  // 上传进度
+  const prog = el('div', 'progress hidden');
+  prog.id = 'progBig';
+  prog.style.margin = '10px 0 0';
+  prog.appendChild(el('i'));
+  wrap.appendChild(prog);
+
+  // 粘贴文字稿
+  const details = el('details', 'pastebox');
+  details.appendChild(el('summary', '', '没有音频？直接粘贴文字稿来总结'));
+  const ta = el('textarea');
+  ta.placeholder = '把文字稿粘贴到这里…';
+  details.appendChild(ta);
+  const pasteBtn = el('button', 'btn primary', '总结这段文字');
+  pasteBtn.onclick = async () => {
+    const text = ta.value.trim();
+    if (!text) return toast('先粘贴文字稿', 'err');
+    pasteBtn.disabled = true; pasteBtn.textContent = '提交中…';
+    try {
+      const d = await api('/api/jobs/text', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+      toast('已提交', 'ok');
+      await refreshJobs();
+      openJob(d.id);
+    } catch (e) { toast(e.message, 'err'); }
+    pasteBtn.disabled = false; pasteBtn.textContent = '总结这段文字';
+  };
+  details.appendChild(pasteBtn);
+  wrap.appendChild(details);
+
+  // 最近任务
+  const recent = el('div', 'recent');
+  recent.appendChild(el('h3', '', state.jobs.length ? '最近任务' : '还没有任务'));
+  if (!state.jobs.length) {
+    recent.appendChild(el('div', 'home-empty', '上传一个文件或粘贴一段文字稿，任务会出现在这里。'));
+  } else {
+    const cards = el('div', 'jobcards');
+    for (const j of state.jobs.slice(0, 20)) {
+      const card = el('div', 'jobcard s-' + j.status);
+      const main = el('div', 'jc-main');
+      main.appendChild(el('div', 'jc-title', j.title));
+      const meta = el('div', 'jc-meta');
+      meta.appendChild(el('span', 'dot'));
+      meta.appendChild(el('span', '', STATUS[j.status] || j.status));
+      meta.appendChild(el('span', '', '· ' + fmtTime(j.created_at)));
+      if (j.size) meta.appendChild(el('span', '', '· ' + fmtSize(j.size)));
+      main.appendChild(meta);
+      card.appendChild(main);
+      card.appendChild(el('div', 'jc-arrow', '›'));
+      card.onclick = () => openJob(j.id);
+      cards.appendChild(card);
+    }
+    recent.appendChild(cards);
+  }
+  wrap.appendChild(recent);
+
+  c.appendChild(wrap);
+}
+
+$('#btnHome').onclick = showHome;
+
 /* ---------------- 任务详情 ---------------- */
 async function openJob(id) {
   try {
     state.current = await api('/api/jobs/' + id);
+    state.view = 'job';
     renderJobs();
     renderJob();
+    $('#btnHome').classList.remove('hidden');
     closeDrawer();
   } catch (e) { toast(e.message, 'err'); }
 }
@@ -387,12 +521,9 @@ $('#btnDelete').onclick = async () => {
   if (!state.current || !confirm('删除这个任务？文字稿和总结都会一起删掉。')) return;
   try {
     await api('/api/jobs/' + state.current.id, { method: 'DELETE' });
-    state.current = null;
-    $('#title').textContent = '选择一个任务';
-    $('#statusPill').textContent = '';
-    ['#btnRetry','#btnSummarize','#btnExport','#btnDelete'].forEach(s => $(s).classList.add('hidden'));
-    $('#content').innerHTML = '<div class="empty">已删除。</div>';
-    refreshJobs();
+    toast('已删除', 'ok');
+    await refreshJobs();
+    showHome();
   } catch (e) { toast(e.message, 'err'); }
 };
 
@@ -434,7 +565,7 @@ function upload(file) {
   fd.append('title', file.name.replace(/\.[^.]+$/, ''));
   const xhr = new XMLHttpRequest();
   xhr.open('POST', '/api/jobs');
-  const prog = $('#prog'); prog.classList.remove('hidden');
+  const prog = $('#progBig') || $('#prog'); prog.classList.remove('hidden');
   xhr.upload.onprogress = e => {
     if (e.lengthComputable) prog.firstElementChild.style.width = (e.loaded / e.total * 100) + '%';
   };
@@ -455,17 +586,17 @@ function upload(file) {
 /* ---------------- 粘贴文字稿 ---------------- */
 $('#btnPaste').onclick = () => {
   closeDrawer();
-  const text = prompt('粘贴文字稿（会直接进入「已转写」，然后自动总结）：');
-  if (!text || !text.trim()) return;
-  api('/api/jobs/text', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text: text.trim() }) })
-    .then(d => { refreshJobs().then(() => openJob(d.id)); })
-    .catch(e => toast(e.message, 'err'));
+  showHome();
+  const box = document.querySelector('.pastebox');
+  if (box) { box.open = true; box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+             const ta = box.querySelector('textarea'); if (ta) ta.focus(); }
 };
 
 /* ---------------- 设置 ---------------- */
 $('#btnSettings').onclick = async () => {
   closeDrawer();
+  state.view = 'settings';
+  $('#btnHome').classList.remove('hidden');
   try {
     state.settings = await api('/api/settings');
     renderSettings();
