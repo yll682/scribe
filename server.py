@@ -54,6 +54,10 @@ DEFAULT_CONFIG = {
             "4. 只输出文字稿本身，不要任何解释或前后缀。"
         ),
         "chunk_seconds": 1800,
+        "split_at_silence": True,
+        "silence_db": -35.0,
+        "silence_min": 0.35,
+        "context_chars": 300,
     },
     "summary": {
         "format": "openai",          # openai | anthropic
@@ -904,6 +908,10 @@ class Handler(BaseHTTPRequestHandler):
                 "base_url": g.get("base_url", ""),
                 "prompt": g.get("prompt", ""),
                 "chunk_seconds": int(g.get("chunk_seconds") or 1800),
+                "split_at_silence": bool(g.get("split_at_silence", True)),
+                "silence_db": float(g.get("silence_db") or -35.0),
+                "silence_min": float(g.get("silence_min") or 0.35),
+                "context_chars": int(g.get("context_chars") or 300),
             },
         })
 

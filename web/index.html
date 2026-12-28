@@ -8,7 +8,21 @@
   :root{
     --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --line:#2a2f3a;
     --text:#e6e8ee; --dim:#8b93a7; --accent:#5b8cff; --ok:#3ecf8e; --warn:#e0b341; --err:#e5534b;
+    --hover:#242936; --active:#232b3d; --drop:#1b2130; --shadow:rgba(0,0,0,.5);
     --radius:10px;
+  }
+  /* 浅色：默认跟随系统，也可手动切换（data-theme 覆盖） */
+  @media (prefers-color-scheme: light){
+    :root:not([data-theme="dark"]){
+      --bg:#f5f6f8; --panel:#ffffff; --panel2:#f0f2f5; --line:#dfe3ea;
+      --text:#1b1f27; --dim:#6b7488; --accent:#2f6bff; --ok:#1a9c68; --warn:#b07d10; --err:#d13b33;
+      --hover:#e9edf4; --active:#e2e9f8; --drop:#eef3ff; --shadow:rgba(0,0,0,.18);
+    }
+  }
+  :root[data-theme="light"]{
+    --bg:#f5f6f8; --panel:#ffffff; --panel2:#f0f2f5; --line:#dfe3ea;
+    --text:#1b1f27; --dim:#6b7488; --accent:#2f6bff; --ok:#1a9c68; --warn:#b07d10; --err:#d13b33;
+    --hover:#e9edf4; --active:#e2e9f8; --drop:#eef3ff; --shadow:rgba(0,0,0,.18);
   }
   *{box-sizing:border-box}
   html,body{margin:0;height:100%}
@@ -30,14 +44,14 @@
   .brand b{font-size:15px;letter-spacing:.5px}
   .brand small{color:var(--dim)}
   .uploadzone{margin:0 12px 12px;border:1px dashed var(--line);border-radius:var(--radius);padding:14px;text-align:center;color:var(--dim);cursor:pointer;transition:.15s}
-  .uploadzone:hover,.uploadzone.drag{border-color:var(--accent);color:var(--text);background:#1b2130}
+  .uploadzone:hover,.uploadzone.drag{border-color:var(--accent);color:var(--text);background:var(--drop)}
   .uploadzone b{color:var(--text);display:block;margin-bottom:2px}
   .progress{margin:0 12px 10px;height:4px;background:var(--panel2);border-radius:2px;overflow:hidden}
   .progress > i{display:block;height:100%;width:0;background:var(--accent);transition:width .2s}
   .joblist{flex:1;overflow:auto;padding:0 8px 8px}
   .jobitem{padding:9px 10px;border-radius:8px;cursor:pointer;margin-bottom:2px}
-  .jobitem:hover{background:var(--panel2)}
-  .jobitem.active{background:#232b3d}
+  .jobitem:hover{background:var(--hover)}
+  .jobitem.active{background:var(--active)}
   .jobitem .t{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .jobitem .m{font-size:11px;color:var(--dim);display:flex;gap:6px;align-items:center;margin-top:2px}
   .dot{width:6px;height:6px;border-radius:50%;display:inline-block}
@@ -53,7 +67,7 @@
   .empty{color:var(--dim);text-align:center;margin-top:80px}
 
   .btn{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer;transition:.15s}
-  .btn:hover{border-color:#3a4152;background:#242936}
+  .btn:hover{border-color:var(--line);background:var(--hover)}
   .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
   .btn.primary:hover{filter:brightness(1.08)}
   .btn.danger{color:var(--err)}
@@ -78,7 +92,7 @@
   .seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
   .seg button{background:transparent;border:0;padding:6px 14px;cursor:pointer;color:var(--dim)}
   .seg button.on{background:var(--accent);color:#fff}
-  .toast{position:fixed;right:18px;bottom:18px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:10px 14px;max-width:360px;font-size:13px;box-shadow:0 8px 24px rgba(0,0,0,.4);z-index:99}
+  .toast{position:fixed;right:18px;bottom:18px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:10px 14px;max-width:360px;font-size:13px;box-shadow:0 8px 24px var(--shadow);z-index:99}
   .toast.err{border-color:var(--err)} .toast.ok{border-color:var(--ok)}
   .pill{font-size:11px;padding:1px 7px;border-radius:99px;background:var(--panel2);border:1px solid var(--line);color:var(--dim)}
   code{background:var(--panel2);padding:1px 5px;border-radius:4px;font-size:12px}
@@ -88,9 +102,9 @@
   @media (max-width:760px){
     #app{grid-template-columns:1fr}
     aside{position:fixed;top:0;bottom:0;left:0;width:82vw;max-width:320px;z-index:60;
-          transform:translateX(-105%);transition:transform .2s ease;box-shadow:0 0 40px rgba(0,0,0,.5)}
+          transform:translateX(-105%);transition:transform .2s ease;box-shadow:0 0 40px var(--shadow)}
     aside.open{transform:translateX(0)}
-    .backdrop{display:block;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:55;opacity:0;
+    .backdrop{display:block;position:fixed;inset:0;background:var(--shadow);z-index:55;opacity:0;
               pointer-events:none;transition:opacity .2s}
     .backdrop.show{opacity:1;pointer-events:auto}
     .menu-btn{display:inline-flex;align-items:center;justify-content:center;min-width:34px;padding:6px 8px}
@@ -134,6 +148,7 @@
     <div class="asidefoot">
       <button class="btn sm" id="btnSettings" style="flex:1">设置</button>
       <button class="btn sm" id="btnPaste" style="flex:1">粘贴文字稿</button>
+      <button class="btn sm" id="btnTheme" title="切换浅色/深色" style="flex:0 0 auto">◐</button>
     </div>
   </aside>
 
@@ -201,6 +216,30 @@ function enterApp() {
     if (state.current) refreshCurrent(true);
   }, 3000);
 }
+
+/* ---------------- 主题 ---------------- */
+function currentTheme(){
+  const saved = localStorage.getItem('scribe-theme');
+  if (saved === 'light' || saved === 'dark') return saved;
+  return matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+}
+function applyTheme(t){
+  document.documentElement.setAttribute('data-theme', t);
+  const b = $('#btnTheme');
+  if (b) b.textContent = t === 'light' ? '☀' : '◐';
+}
+function initTheme(){
+  applyTheme(currentTheme());
+  matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
+    if (!localStorage.getItem('scribe-theme')) applyTheme(currentTheme());
+  });
+}
+$('#btnTheme').onclick = () => {
+  const next = currentTheme() === 'light' ? 'dark' : 'light';
+  localStorage.setItem('scribe-theme', next);
+  applyTheme(next);
+};
+initTheme();
 
 /* ---------------- 移动端抽屉 ---------------- */
 function openDrawer(){ $('#sidebar').classList.add('open'); $('#backdrop').classList.add('show'); }
@@ -474,6 +513,23 @@ function renderSettings() {
   b1.appendChild(field('转写提示词', gPrompt));
   const gChunk = input('number', g.chunk_seconds);
   b1.appendChild(field('长音频分段长度（秒）', gChunk, '超过这个长度的文件会先用 ffmpeg 切成音频片段再逐段转写，默认 1800。'));
+
+  const silenceWrap = el('label');
+  silenceWrap.style.cssText = 'display:flex;gap:8px;align-items:center;font-size:13px;cursor:pointer;margin-bottom:10px';
+  const silenceCb = el('input'); silenceCb.type = 'checkbox'; silenceCb.checked = g.split_at_silence !== false;
+  silenceWrap.appendChild(silenceCb);
+  silenceWrap.appendChild(el('span', '', '在静音处切分（避免切在一句话或一个字中间）'));
+  b1.appendChild(silenceWrap);
+
+  const rowS = el('div', 'row');
+  const gSilDb = input('number', g.silence_db);
+  const gSilMin = input('number', g.silence_min);
+  rowS.appendChild(field('静音阈值（dB）', gSilDb, '低于这个音量视为静音，默认 -35。'));
+  rowS.appendChild(field('最短静音（秒）', gSilMin, '静音至少持续这么久才算切点，默认 0.35。'));
+  b1.appendChild(rowS);
+
+  const gCtx = input('number', g.context_chars);
+  b1.appendChild(field('跨段上下文长度（字）', gCtx, '每段会带上上一段结尾这么多字和已出现的说话人编号，保证跨段连贯，默认 300。'));
   card1.appendChild(b1);
   c.appendChild(card1);
 
@@ -566,7 +622,11 @@ python3 worker.py`;
   save.onclick = async () => {
     const payload = {
       gemini: { api_key: gKey.value, model: gModel.value.trim(), base_url: gBase.value.trim(),
-                prompt: gPrompt.value, chunk_seconds: Number(gChunk.value) || 1800 },
+                prompt: gPrompt.value, chunk_seconds: Number(gChunk.value) || 1800,
+                split_at_silence: silenceCb.checked,
+                silence_db: Number(gSilDb.value) || -35,
+                silence_min: Number(gSilMin.value) || 0.35,
+                context_chars: Number(gCtx.value) || 300 },
       summary: { format: fmt, base_url: mBase.value.trim(), api_key: mKey.value, model: mModel.value.trim(),
                  max_tokens: Number(mMax.value) || 4096, system_prompt: mSys.value, user_prompt: mUser.value,
                  auto: autoCb.checked },

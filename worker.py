@@ -31,6 +31,7 @@ import argparse
 import json
 import mimetypes
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -180,20 +181,121 @@ def probe_duration(path):
         return None
 
 
-def split_audio(path, chunk_seconds, out_dir):
-    """按 chunk_seconds 切成 m4a 片段（需要 ffmpeg）。返回片段路径列表。"""
+def detect_silences(path, noise_db=-35.0, min_dur=0.35, timeout=3600):
+    """用 ffmpeg silencedetect 找出静音区间，返回 [(start, end), ...]。"""
+    if not shutil.which("ffmpeg"):
+        return []
+    try:
+        out = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-vn",
+             "-af", f"silencedetect=noise={noise_db}dB:d={min_dur}", "-f", "null", "-"],
+            capture_output=True, text=True, timeout=timeout,
+        )
+    except Exception:  # noqa: BLE001
+        return []
+    silences = []
+    start = None
+    for line in out.stderr.splitlines():
+        if "silence_start:" in line:
+            try:
+                start = float(line.split("silence_start:")[1].split()[0])
+            except (IndexError, ValueError):
+                start = None
+        elif "silence_end:" in line and start is not None:
+            try:
+                end = float(line.split("silence_end:")[1].split()[0])
+            except (IndexError, ValueError):
+                continue
+            silences.append((start, end))
+            start = None
+    if start is not None:
+        silences.append((start, float("inf")))
+    return silences
+
+
+def plan_cuts(duration, chunk_seconds, silences, min_chunk=None):
+    """把总时长切成若干段，切点尽量落在静音中间，避免切在字/句中间。
+
+    返回 [(start, end), ...]。找不到静音就退回按时间等分。
+    """
+    if not duration or duration <= chunk_seconds * 1.2:
+        return [(0.0, float(duration or 0.0))]
+    if min_chunk is None:
+        min_chunk = min(60.0, chunk_seconds * 0.5)
+    window = max(3.0, chunk_seconds * 0.25)
+    cuts = []
+    target = float(chunk_seconds)
+    while target < duration - min_chunk:
+        best = None
+        for s, e in silences:
+            mid = (s + min(e, duration)) / 2.0
+            if abs(mid - target) <= window and (best is None or abs(mid - target) < abs(best - target)):
+                best = mid
+        if best is None:
+            best = target
+        if cuts and best <= cuts[-1] + min_chunk:
+            best = cuts[-1] + min_chunk
+        if best >= duration - min_chunk:
+            break
+        cuts.append(best)
+        target = best + chunk_seconds
+    bounds = [0.0] + cuts + [float(duration)]
+    return [(bounds[i], bounds[i + 1]) for i in range(len(bounds) - 1)]
+
+
+def cut_segments(path, segments, out_dir):
+    """按 plan_cuts 的区间切出 m4a 片段（重编码，切点精确）。"""
     if not shutil.which("ffmpeg"):
         return [path]
     out_dir.mkdir(parents=True, exist_ok=True)
-    pattern = str(out_dir / "part_%03d.m4a")
-    subprocess.run(
-        ["ffmpeg", "-y", "-v", "error", "-i", str(path), "-vn",
-         "-f", "segment", "-segment_time", str(chunk_seconds),
-         "-c:a", "aac", "-b:a", "64k", pattern],
-        check=True, timeout=3600,
-    )
-    parts = sorted(out_dir.glob("part_*.m4a"))
+    parts = []
+    for i, (a, b) in enumerate(segments):
+        out = out_dir / f"part_{i:03d}.m4a"
+        subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-ss", f"{a:.3f}", "-t", f"{max(0.1, b - a):.3f}",
+             "-i", str(path), "-vn", "-c:a", "aac", "-b:a", "64k", str(out)],
+            check=True, timeout=3600,
+        )
+        parts.append(out)
     return parts or [path]
+
+
+SPEAKER_RE = re.compile(r"说话人\s*(\d+)")
+
+
+def speakers_in(text):
+    return sorted({int(m) for m in SPEAKER_RE.findall(text or "")})
+
+
+def build_chunk_prompt(base_prompt, index, total, prev_tail, speakers, offset):
+    """给第 index 段拼提示词：带上文结尾和已出现的说话人编号，保证跨段连贯。"""
+    if total <= 1:
+        return base_prompt
+    lines = [base_prompt, "", f"这是整段音视频的第 {index + 1}/{total} 段，起始时间约 {offset:.0f} 秒。"]
+    if speakers:
+        names = "、".join(f"说话人{n}" for n in speakers)
+        lines.append(f"前面已经出现过的说话人：{names}。请沿用这些编号，不要重新编号；只有出现新说话人才用新编号。")
+    if prev_tail:
+        lines.append("上一段结尾的文字是：")
+        lines.append(prev_tail)
+        lines.append("请紧接着它继续写，不要重复这段内容；如果上一段最后一句没说完，请把它补完整。")
+    return "\n".join(lines)
+
+
+def join_chunks(texts):
+    """拼接片段文字：上一段没说完（结尾没有句末标点）就直接接上，否则空行分隔。"""
+    out = ""
+    for t in texts:
+        t = (t or "").strip()
+        if not t:
+            continue
+        if not out:
+            out = t
+        elif out[-1] in "。！？!?…\"”』）)】":
+            out += "\n\n" + t
+        else:
+            out += t
+    return out
 
 
 def transcribe_file(path, mime, gemini, work_dir):
@@ -206,14 +308,29 @@ def transcribe_file(path, mime, gemini, work_dir):
 
     duration = probe_duration(path)
     chunk_seconds = int(gemini.get("chunk_seconds") or 1800)
+    context_chars = int(gemini.get("context_chars") or 300)
     parts = [path]
+    segments = [(0.0, float(duration or 0.0))]
     if duration and duration > chunk_seconds * 1.2:
-        parts = split_audio(path, chunk_seconds, work_dir / "chunks")
+        silences = []
+        if gemini.get("split_at_silence", True):
+            log("  分析静音位置，寻找合适的切点…")
+            silences = detect_silences(path, float(gemini.get("silence_db") or -35.0),
+                                       float(gemini.get("silence_min") or 0.35))
+            log(f"  找到 {len(silences)} 段静音")
+        segments = plan_cuts(duration, chunk_seconds, silences)
+        log(f"  切成 {len(segments)} 段：" + ", ".join(f"{a:.0f}-{b:.0f}s" for a, b in segments))
+        parts = cut_segments(path, segments, work_dir / "chunks")
 
     texts = []
     metas = []
+    seen_speakers = set()
+    prev_tail = ""
     for i, part in enumerate(parts):
         part_mime = mime if part == path else "audio/mp4"
+        offset = segments[i][0] if i < len(segments) else 0.0
+        chunk_prompt = build_chunk_prompt(prompt, i, len(parts), prev_tail,
+                                          sorted(seen_speakers), offset)
         log(f"  片段 {i + 1}/{len(parts)} 上传中（{part.stat().st_size // 1024} KB）")
         info = providers.gemini_upload(str(part), part_mime, api_key,
                                        display_name=f"{path.name}-{i}", base=base, log=log)
@@ -222,13 +339,21 @@ def transcribe_file(path, mime, gemini, work_dir):
             uri = active.get("uri") or info.get("uri")
             log(f"  片段 {i + 1}/{len(parts)} 转写中…")
             text, meta = providers.gemini_transcribe(
-                uri, part_mime, api_key, prompt, model=model, base=base, log=log
+                uri, part_mime, api_key, chunk_prompt, model=model, base=base, log=log
             )
             texts.append(text)
             metas.append(meta)
+            seen_speakers.update(speakers_in(text))
+            prev_tail = text[-context_chars:] if context_chars > 0 else ""
         finally:
             providers.gemini_delete(info["name"], api_key, base=base)
-    return "\n\n".join(texts), {"parts": len(parts), "duration": duration, "calls": metas}
+    return join_chunks(texts), {
+        "parts": len(parts),
+        "duration": duration,
+        "segments": [[round(a, 1), round(b, 1)] for a, b in segments],
+        "speakers": sorted(seen_speakers),
+        "calls": metas,
+    }
 
 
 # ---------------------------------------------------------------- 结果暂存与推送
