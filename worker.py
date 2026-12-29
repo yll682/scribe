@@ -52,7 +52,7 @@ SERVER = os.environ.get("SCRIBE_SERVER", "http://127.0.0.1:8787").rstrip("/")
 TOKEN = os.environ.get("SCRIBE_WORKER_TOKEN", "")
 POLL_SECONDS = float(os.environ.get("SCRIBE_POLL_SECONDS", "5"))
 WORKER_ID = os.environ.get("SCRIBE_WORKER_ID") or f"{socket.gethostname()}-{os.getpid()}"
-WORKER_VERSION = "1.4"
+WORKER_VERSION = "1.5"
 SPOOL_DIR = Path(os.environ.get("SCRIBE_SPOOL")
                  or Path(os.environ.get("SCRIBE_WORK_TMP") or tempfile.gettempdir()) / "scribe-spool")
 
@@ -201,10 +201,19 @@ def _req(method, path, data=None, headers=None, timeout=120):
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             body = resp.read()
-            return json.loads(body.decode("utf-8")) if body else {}
     except urllib.error.HTTPError as e:
         detail = e.read(2000).decode("utf-8", "replace")
         raise RuntimeError(f"{method} {path} -> HTTP {e.code}: {detail}") from None
+    if not body or not body.strip():
+        # 服务端每个接口都会回 JSON；空 body 说明响应被反代/链路吞了。
+        # 以前这里静默返回 {}，导致「任务已被领取但 worker 什么都没收到」时
+        # 日志里一条记录都没有，只能干等整个租约过期。
+        raise RuntimeError(f"{method} {path} -> 空响应（响应体为空，可能被反代或链路丢掉）")
+    try:
+        return json.loads(body.decode("utf-8"))
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(
+            f"{method} {path} -> 返回不是 JSON（{e}）：{body[:200]!r}") from None
 
 
 def _req_retry(method, path, data=None, headers=None, timeout=120, attempts=8, label=""):

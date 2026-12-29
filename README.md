@@ -32,6 +32,9 @@
 | `test_resilience.py` | 链路抖动测试：重试、断点续传、租约回收、spool 补推 |
 | `test_chunking.py` | 切分测试：静音检测、切点规划、跨段提示词、拼接 |
 | `test_thirdparty.py` | 第三方 Gemini 兼容平台测试（OpenAI 兼容 / Gemini 内联） |
+| `test_audio_upload.py` | 音频上传接口测试（multipart 到 `/audio/transcriptions`） |
+| `test_claim_ack.py` | 领取确认测试（短确认租约 + 立刻心跳续满） |
+| `test_empty_response.py` | 空响应测试（服务端 200 但 body 为空/不是 JSON 时 worker 报错而不是静默跳过） |
 
 ## 一键部署（推荐）
 
